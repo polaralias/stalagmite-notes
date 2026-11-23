@@ -1,0 +1,14 @@
+# Stage 7 — Critic review
+
+Target: concepts_brief.md, lines 1–82. Reviewed by independent design, structural and style reviewers. All three used the six approved sources and relevant RKE UI material.
+
+| ID | Priority | Brief lines | Reviewer lenses | Finding and proposed action |
+| --- | --- | --- | --- | --- |
+| C1 | Blocker | 17, 53, 78 | Design, structural | The brief names the race and also commits to safe direct writes. Before promising the latter, reproduce a direct save in the final-check-to-replacement interval and verify both changes after restart. Decide what supported writer and filesystem behavior applies if stock Pushwork fails. |
+| C2 | Blocker | 19, 71, 78 | Design, structural, style | Pin the exact merge, document and transport contract, including Pushwork version, tree shape, text representation, adapter and relay. Test create, edit and rename in both directions. Reams's interop evidence applies to the combination it exercised. |
+| C3 | Blocker | 37–45, 62, 79 | Design, structural | Set access at the browser, relay, MCP and filesystem boundaries. Protect raw bytes from writes by identities that can only deposit or read. Specify durable receipts and replay behavior for simultaneous retries, lost responses and request ID reuse with different content. |
+| C4 | Major | 17–29, 43, 78 | Design, style | Define identity on rename, copy, atomic editor save, delete/recreate and an offline edit to a deleted item. State where overlapping versions are retained and how the user can retrieve them. Separate a saved browser edit, relay receipt, disk publication and peer visibility. |
+| C5 | Major | 11, 23–27, 51, 68–72, 78–82 | Design, structural, style | Specify a custom phone workspace independently of editor selection. Use RKE for navigation, focused reading and source evidence. Compare source-range edits with whole-document serialization on actual phones, including selection, undo and formatting with unrelated syntax present. |
+| C6 | Major | 11, 27–29, 77–82 | Design, structural, style | Define which Markdown bodies, fields and search/view data are cached and at what revision. Choose pilot bounds and test eviction, offline reopen and coordinated restore with an older queued edit. State initial field types and how missing or invalid values sort. |
+| C7 | Major | 13–45, 64–73, 80–82 | Structural, design | Add a concise architecture and risks section. Distinguish workspace, editor and replication alternatives. Record evidence and revisit triggers. Compare SilverBullet's documented three-way merge behavior on its merits and verify its release status before labeling it. Record md-crdt's host-owned transport, guarded refresh and documented filesystem constraints. |
+| C8 | Minor | 9, 11, 17, 21, 27, 33, 54, 82 | Style, structural | Define PWA, CRDT, MCP and vault on first use. Name the baseline tasks and each caller's role. Separate prototype tests from unresolved design choices. |

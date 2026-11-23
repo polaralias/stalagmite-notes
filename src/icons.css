@@ -1,0 +1,54 @@
+/* Regular glyphs from the installed Phosphor Icons web package. */
+@font-face { font-family: "Phosphor"; src: url("@phosphor-icons/web/regular/Phosphor.woff2") format("woff2"); font-display: block; }
+.ph { font-family: "Phosphor", sans-serif !important; font-style: normal; font-weight: normal; }
+.ph.ph-stack:before {
+  content: "\e466";
+}
+.ph.ph-tray:before {
+  content: "\e4aa";
+}
+.ph.ph-paperclip:before {
+  content: "\e39a";
+}
+.ph.ph-folder:before {
+  content: "\e24a";
+}
+.ph.ph-file-text:before {
+  content: "\e23a";
+}
+.ph.ph-list:before {
+  content: "\e2f0";
+}
+.ph.ph-list-bullets:before {
+  content: "\e2f2";
+}
+.ph.ph-plus:before {
+  content: "\e3d4";
+}
+.ph.ph-book-open:before {
+  content: "\e0e6";
+}
+.ph.ph-cloud-check:before {
+  content: "\e1b0";
+}
+.ph.ph-magnifying-glass:before {
+  content: "\e30c";
+}
+.ph.ph-text-b:before {
+  content: "\e5be";
+}
+.ph.ph-text-italic:before {
+  content: "\e5c0";
+}
+.ph.ph-text-h-two:before {
+  content: "\e6be";
+}
+.ph.ph-check-square:before {
+  content: "\e186";
+}
+.ph.ph-arrow-counter-clockwise:before {
+  content: "\e038";
+}
+.ph.ph-x:before {
+  content: "\e4f6";
+}

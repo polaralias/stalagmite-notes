@@ -1,0 +1,83 @@
+/* Adapted from RKE 55a4111: desktop rail and Reader panels, Current
+   palette, and mobile touch targets. Scoped to the shared workspace. */
+.workspace {
+  --bg: #10191d;
+  --surface: #1b282e;
+  --edge: #556b72;
+  --ink: #f4faf8;
+  --muted: #c4d2d4;
+  --accent: #9de3c6;
+  display: grid;
+  grid-template-columns: clamp(142px, 14vw, 195px) minmax(0, 1fr);
+  min-height: 100dvh;
+  color: var(--ink);
+  background: var(--bg);
+  font: 16px/1.55 system-ui, sans-serif;
+}
+.workspace * { box-sizing: border-box; }
+.workspace .rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 20px 12px;
+  border-right: 1px solid var(--edge);
+  background: #132126;
+}
+.workspace .rail a, .workspace button {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 6px 12px;
+  color: var(--accent);
+  border-radius: 6px;
+  font: inherit;
+}
+.workspace .rail a { text-decoration: none; }
+.workspace .rail a[aria-current], .workspace button[aria-pressed=true] {
+  box-shadow: inset 3px 0 var(--accent);
+  background: #203c3a;
+}
+.workspace button {
+  border: 1px solid var(--edge);
+  background: #132126;
+  touch-action: manipulation;
+}
+.workspace :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.workspace main { min-width: 0; padding: 18px clamp(14px, 2vw, 32px) 32px; }
+.workspace .heading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 24px;
+  border-bottom: 1px solid var(--edge);
+  margin-bottom: 16px;
+  padding-bottom: 12px;
+}
+.workspace h1 { margin: 0; font-size: clamp(24px, 3vw, 40px); font-weight: 600; line-height: 1.12; }
+.workspace h2 { margin: 0; font-size: 18px; }
+.workspace .reader { display: grid; grid-template-columns: minmax(0, 2.65fr) minmax(150px, .85fr); gap: 16px; }
+.workspace article, .workspace .evidence {
+  min-width: 0;
+  align-self: start;
+  padding: clamp(12px, 2vw, 28px);
+  background: var(--surface);
+  border: 1px solid var(--edge);
+}
+.workspace article { box-shadow: inset 0 2px #688d86; }
+.workspace pre { white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.5 ui-monospace, monospace; color: var(--muted); }
+.workspace .toolbar { display: flex; flex-wrap: wrap; gap: 7px; }
+.workspace .tiptap { min-height: 52px; padding: 0 8px; border-left: 2px solid var(--edge); }
+.workspace .tiptap p { margin: 8px 0; }
+.workspace [data-notes] { padding: 0 0 12px; }
+.workspace [data-notes] a, .workspace .evidence a { color: var(--accent); margin-right: 12px; }
+.workspace textarea { min-height: 15em; width: 100%; resize: vertical; padding: 9px; color: var(--ink); background: var(--bg); font: 16px/1.5 ui-monospace, monospace; }
+.workspace :is([data-links], [data-original-picker]) { margin: 0 0 10px; }
+.workspace [data-original] img { max-width: 100%; }
+.workspace [hidden] { display: none; }
+.workspace .evidence [role=status] { display: block; margin-top: 8px; }
+@media (max-width: 780px) {
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  .workspace .rail { flex-direction: row; padding: 6px 8px; border: 0; border-bottom: 1px solid var(--edge); }
+  .workspace .reader { grid-template-columns: minmax(0, 1fr); }
+}

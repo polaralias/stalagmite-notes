@@ -1,0 +1,6 @@
+{
+  "name": "@polaralias/workspace-ui",
+  "private": true,
+  "type": "module",
+  "exports": "./index.js"
+}
