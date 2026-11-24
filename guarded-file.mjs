@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { link, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
+import { link, lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export async function readOptional(file) {
@@ -12,7 +12,7 @@ export async function readOptional(file) {
 }
 
 async function durableFile(file, bytes) {
-  const handle = await open(file, 'wx');
+  const handle = await open(file, 'wx', 0o600);
   try {
     await handle.writeFile(bytes);
     await handle.sync();
@@ -81,7 +81,8 @@ export async function recoverPublications(journal, allowedPaths) {
     if (await readOptional(join(transaction, 'done'))) continue;
     const raw = await readOptional(join(transaction, 'intent.json'));
     if (!raw) continue;
-    const { path, recordId } = JSON.parse(raw);
+    const { path, recordId, destination } = JSON.parse(raw);
+    if (destination) continue;
     if (allowedPaths.get(recordId) !== path) throw new Error('Unexpected publication recovery path');
     const previous = await readOptional(join(transaction, 'previous'));
     if (previous) {
@@ -92,6 +93,66 @@ export async function recoverPublications(journal, allowedPaths) {
       await linkIfAbsent(restore, path);
     }
     await durableFile(join(transaction, 'done'), '');
+  }
+}
+
+export async function moveFile({ path, destination, journal, recordId, beforeDetach, afterDetach, commit }) {
+  const expected = await readFile(path);
+  const transaction = join(journal, randomUUID());
+  await mkdir(transaction);
+  await durableFile(join(transaction, 'expected'), expected);
+  await saveJson(join(transaction, 'intent.json'), { path, destination, recordId });
+  await beforeDetach?.(path);
+  await rename(path, join(transaction, 'previous'));
+  await afterDetach?.(path);
+  if (!await finishMove(transaction, { path, destination }, commit)) {
+    throw new Error('A file already occupies that destination');
+  }
+}
+
+async function finishMove(transaction, { path, destination }, commit, resume = false) {
+  const previous = join(transaction, 'previous');
+  const bytes = await readOptional(previous);
+  if (!bytes) {
+    await durableFile(join(transaction, 'done'), '');
+    return false;
+  }
+  let moved = false;
+  const staged = join(transaction, 'move-next');
+  if (resume) {
+    const target = await lstat(destination).catch(error => {
+      if (error.code !== 'ENOENT') throw error;
+    });
+    if (target?.isFile() && await readOptional(staged)) {
+      const published = await lstat(staged);
+      moved = target.dev === published.dev && target.ino === published.ino;
+    }
+  } else {
+    await durableFile(staged, bytes);
+    moved = await linkIfAbsent(staged, destination);
+  }
+  if (moved) await commit();
+  else {
+    const restore = join(transaction, 'restore-' + randomUUID());
+    await durableFile(restore, bytes);
+    await linkIfAbsent(restore, path);
+  }
+  await durableFile(join(transaction, 'done'), '');
+  return moved;
+}
+
+export async function recoverMoves(journal, resolveMove) {
+  for (const entry of await readdir(journal, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const transaction = join(journal, entry.name);
+    if (await readOptional(join(transaction, 'done'))) continue;
+    const raw = await readOptional(join(transaction, 'intent.json'));
+    if (!raw) continue;
+    const intent = JSON.parse(raw);
+    if (intent.destination) {
+      const commit = await resolveMove(intent);
+      await finishMove(transaction, intent, commit, true);
+    }
   }
 }
 

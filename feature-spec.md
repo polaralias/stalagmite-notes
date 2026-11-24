@@ -29,15 +29,15 @@ The first slice journals the publication, displaces the exact file under its cur
 
 ## Shared UI boundary
 
-Use the existing [workspace UI package](packages/workspace-ui/package.json) as the starting point. It currently exposes the earlier Reader shell. Margin's full-note editor and library remain local to the app.
+The live Reader uses the Workspace UI package extracted in resources commit `70ef346`. The [earlier Reader shell](packages/workspace-ui/package.json) supports the legacy comparison. The full-note editor and library still live in this app.
 
 | Owner | Contract for the next slice |
 | --- | --- |
 | Workspace UI | Shared typography, responsive pane layout, navigation and list controls, source panel, and selection controls. The caller supplies labels, items, state and actions. |
 | Markdown editor | A reusable visual editor and Markdown source mode, including the formatting controls. The caller supplies Markdown and receives the edited Markdown and dirty state. Both blank and existing notes use the same editor and preserve untouched Markdown. |
-| Margin | Owns folder discovery, Raw/Input/Knowledge policy, note IDs, routes, permissions, save and move requests, sync and recovery. |
+| Markdown workspace | Owns folder discovery, Raw/Input/Knowledge policy, note IDs, routes, permissions, save and move requests, sync and recovery. |
 
-Extract the editor and the controls used by the create and move journeys as part of building those journeys. Keep the interface small and verify that a fixture can mount and edit a note without Margin's server or data model. A later app can supply its own data and persistence. RKE is a visual reference for this build.
+Extract the editor and the controls used by the create and move journeys as part of building those journeys. Keep the interface small and verify that a fixture can mount and edit a note independently of this app's server and data model. A later app can supply its own data and persistence.
 
 ## Create and move notes
 
@@ -45,7 +45,7 @@ Extract the editor and the controls used by the create and move journeys as part
 | --- | --- |
 | Open New note | Open a blank note in the main editor pane, also on mobile. Show a title field, the full visual editor and source mode, a destination picker, and Save and Cancel. Preselect the open Knowledge folder, or Input when creating from the Input inbox. Proposed default from All notes is the Knowledge root. |
 | Pick a destination | Select Input, the Knowledge root or an existing nested Knowledge folder. Show the full path so identically named folders can be distinguished. Include eligible empty directories found on disk. Refresh the choices if a folder disappeared and keep the draft intact. |
-| Save the note | Use the same destination-specific operation as MCP. Stay in the editor if a save fails. Retry an unchanged submission safely. After save, show the new record and its folder and use its stable link. Proposed pilot behavior keeps the draft open during connection loss and publishes when the user retries online. |
+| Save the note | Use the same destination-specific operation as MCP. Stay in the editor if a save fails. Retry an unchanged submission safely. After creation, show the new record and its folder and use its stable link. Keep the creation draft on the device until an online submission succeeds. Autosave existing notes during editing and before navigation. |
 | Move a filed note | A Knowledge note has a Move action that opens the same folder chooser. Change the actual file location within Knowledge. Keep the filename, note ID, Automerge history, source links and existing URLs. The new folder appears in the sidebar and on a second client after refresh. Use an online move for the pilot. |
 | Handle a race or conflicting destination | Refuse a stale or occupied destination without overwriting another file. Coordinate the move with guarded write-back and preserve a racing direct edit. After interruption and restart, reconcile the intent to one authoritative path and keep any competing bytes available for recovery. |
 

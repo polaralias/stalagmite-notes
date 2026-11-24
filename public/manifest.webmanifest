@@ -1,12 +1,12 @@
 {
-  "name": "Margin",
-  "short_name": "Margin",
+  "name": "placeholder",
+  "short_name": "placeholder",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#fffdf9",
-  "theme_color": "#f2ece3",
+  "background_color": "#eee9e1",
+  "theme_color": "#eee9e1",
   "icons": [
     {"src": "/icon-192.png", "sizes": "192x192", "type": "image/png"},
     {"src": "/icon-512.png", "sizes": "512x512", "type": "image/png"}

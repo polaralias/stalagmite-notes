@@ -4,6 +4,7 @@ import { IndexedDBStorageAdapter } from '@automerge/automerge-repo-storage-index
 import { mountWorkspace } from './workspace.js';
 import { mergeMarkdownEdit } from './markdown-edit.js';
 import { mountLibrary } from './library.js';
+import { accountFetch, accountKeyFor, hostedRepo, lastAccount, renderSignIn, setAccount } from './hosted-client.js';
 
 document.body.style.margin = '0';
 const container = document.querySelector('#app');
@@ -15,12 +16,15 @@ async function loadSettings() {
   try {
     const id = route.get('id');
     const response = await fetch('/workspace.json' + (id ? '?id=' + encodeURIComponent(id) : ''));
+    if (response.status === 401) { setAccount(); return undefined; }
     if (!response.ok) throw new Error('Could not load the workspace');
     const settings = await response.json();
-    localStorage.setItem(configKey, JSON.stringify(settings));
+    setAccount(settings.user);
+    localStorage.setItem(accountKeyFor(configKey, settings.user), JSON.stringify(settings));
     return settings;
   } catch (error) {
-    const cached = localStorage.getItem(configKey);
+    const account = lastAccount();
+    const cached = localStorage.getItem(accountKeyFor(configKey, account ? { id: account } : undefined));
     if (cached) return JSON.parse(cached);
     throw error;
   }
@@ -40,32 +44,37 @@ function rkeAdapter(record) {
   };
 }
 
-function originalAdapter({ rawPath, rawDigest, title = 'Raw source fixture' }) {
+function originalAdapter({ rawPath, rawDigest, title = 'Raw source fixture' }, user) {
   // The digest is part of the local cache key so an old file cannot be
   // displayed as a newer revision after a metadata refresh.
   const cacheKey = new URL(rawPath, location.origin);
+  const cacheName = accountKeyFor(rawCache, user);
   cacheKey.searchParams.set('sha256', rawDigest);
   return {
     title,
     async read() {
-      const response = await (await caches.open(rawCache)).match(cacheKey);
+      const response = await (await caches.open(cacheName)).match(cacheKey);
       return response?.blob();
     },
     async sync() {
       if (await this.read()) return;
-      const response = await fetch(rawPath);
+      const response = await accountFetch(user, rawPath);
       if (!response.ok) throw new Error('Original transfer failed');
       const bytes = await response.clone().arrayBuffer();
       const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
       const hex = Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
       if (hex !== rawDigest) throw new Error('Original digest mismatch');
-      await (await caches.open(rawCache)).put(cacheKey, response);
+      await (await caches.open(cacheName)).put(cacheKey, response);
     }
   };
 }
 
-async function browserRepo() {
+async function browserRepo(settings) {
   await initSubduction();
+  if (settings?.user) {
+    const repo = new Repo({ storage: new IndexedDBStorageAdapter(accountKeyFor('workspace-vault', settings.user)) });
+    return hostedRepo(repo, settings.user, settings.records.filter(record => record.url));
+  }
   const network = new WebSocketClientAdapter(location.origin.replace(/^http/, 'ws') + '/repo', 400);
   return new Repo({
     storage: new IndexedDBStorageAdapter('workspace-vault'),
@@ -117,10 +126,13 @@ try {
   const settings = await loadSettings();
   navigator.serviceWorker.register('/sw.js').catch(error => console.error(error));
   const kind = route.get('app');
-  if (kind === 'rke' && settings.rkeRecord) {
+  if (!settings) {
+    renderSignIn(container);
+  } else if (kind === 'rke' && settings.rkeRecord) {
     mountWorkspace(container, rkeAdapter(settings.rkeRecord));
   } else if (settings.records) {
-    await mountLibrary(container, { repo: await browserRepo(), settings, originalAdapter, route });
+    await mountLibrary(container, { repo: await browserRepo(settings), settings,
+      originalAdapter: options => originalAdapter(options, settings.user), route });
   } else {
     mountWorkspace(container, await vaultAdapter(settings));
   }

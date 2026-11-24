@@ -1,0 +1,16 @@
+*
+!Dockerfile
+!package.json
+!package-lock.json
+!vendor/
+!vendor/**
+!index.html
+!vite.config.js
+!src/
+!src/**
+!packages/
+!packages/workspace-ui/
+!packages/workspace-ui/**
+!public/
+!public/**
+!*.mjs

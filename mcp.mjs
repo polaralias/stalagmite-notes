@@ -2,14 +2,10 @@ import { timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { MAX_RAW_BYTES } from './vault.mjs';
+import { encodedSource, dataMarkdown, folder, historyPage, kind, markdown, move, noteEdit, recordId as id, requestId,
+  revision, sharing, sourceIds, title, workspaceApi } from './workspace-api.mjs';
 
-const id = z.uuid();
-const requestId = z.string().regex(/^[a-zA-Z0-9-]{1,80}$/);
-const title = z.string().trim().min(1).max(180);
-const markdown = z.string().min(1).max(64 * 1024);
-const sourceIds = z.array(id).max(16).optional();
-const maxEncoded = Math.ceil(MAX_RAW_BYTES / 3) * 4;
+const maxEncoded = encodedSource.maxLength;
 
 function results(value) {
   return { content: [{ type: 'text', text: JSON.stringify(value) }], structuredContent: value };
@@ -25,37 +21,48 @@ function register(server, name, description, inputSchema, action) {
   });
 }
 
-function buildServer(vault) {
-  const server = new McpServer({ name: 'Markdown workspace', version: '0.1.0' });
-  register(server, 'store_raw_file', 'Store a small original file in Raw, byte for byte. Use this for source material that must remain retrievable. Return its record ID and link.', {
-    requestId, name: title, dataBase64: z.string().min(4).max(maxEncoded)
-  }, ({ dataBase64, ...args }) => {
-    const bytes = Buffer.from(dataBase64, 'base64');
-    if (bytes.toString('base64') !== dataBase64) throw new Error('Provide canonical base64');
-    return vault.deposit('raw', { ...args, bytes });
-  });
-  register(server, 'stage_input_markdown', 'Stage Markdown in Input for review or pickup. Use this for drafts and extracted material before filing in Knowledge.', {
-    requestId, title, markdown, sourceIds
-  }, args => vault.deposit('input', args));
-  register(server, 'create_knowledge_note', 'File ready-to-use Markdown in Knowledge. Use source IDs to link it to Raw originals, staged Input or related notes.', {
-    requestId, title, markdown, sourceIds, folder: z.string().max(240).optional()
-  }, args => vault.deposit('knowledge', args));
-  register(server, 'link_records', 'Link a Markdown record to a related record by their stable IDs. Existing links are reused.', {
-    fromId: id, toId: id
-  }, ({ fromId, toId }) => vault.addLink(fromId, toId));
-  register(server, 'list_records', 'List the records in Raw, Input or Knowledge so an agent can find and file material.', {
-    kind: z.enum(['raw', 'input', 'knowledge'])
-  }, ({ kind }) => ({ records: vault.list(kind) }));
-  register(server, 'read_markdown', 'Read a staged Input or filed Knowledge note and return its record link and related IDs.', {
-    recordId: id
-  }, async ({ recordId }) => {
-    const record = vault.get(recordId);
-    if (record.kind === 'raw') throw new Error('Retrieve Raw bytes through the record link');
-    const content = record.kind === 'knowledge'
-      ? (await vault.handle(recordId)).doc().content
-      : (await vault.bytes(recordId)).bytes.toString('utf8');
-    return { record, markdown: content };
-  });
+function buildServer(api) {
+  const server = new McpServer({ name: 'Markdown workspace', version: '0.2.0' });
+  register(server, 'store_raw_file', 'Upload original bytes to Source and return its record link. Hosted intake queues an extraction.', {
+    requestId, name: title, dataBase64: encodedSource
+  }, args => api.upload(args));
+  register(server, 'stage_input_markdown', 'Add staged Markdown to Data.', {
+    requestId, title, markdown: dataMarkdown, sourceIds
+  }, args => api.capture({ ...args, kind: 'input' }));
+  register(server, 'create_knowledge_note', 'Create a note in an existing Notes folder and optionally link related records.', {
+    requestId, title, markdown, sourceIds, folder: folder.optional()
+  }, args => api.capture({ ...args, kind: 'knowledge' }));
+  register(server, 'link_records', 'Link two records accessible to the caller.', { fromId: id, toId: id },
+    ({ fromId, toId }) => api.link(fromId, toId));
+  register(server, 'list_records', 'List visible Notes, Data or Source records.', { kind: kind.optional() },
+    ({ kind }) => ({ records: api.list(kind) }));
+  register(server, 'read_markdown', 'Read a Note or Data record and its revision. Pass a revision to preview a historical version.', {
+    recordId: id, revision: revision.optional()
+  }, ({ recordId, revision }) => api.read(recordId, revision));
+  register(server, 'edit_note', 'Edit a note from a revision returned by read_markdown. Independent concurrent changes can merge.', {
+    recordId: id, ...noteEdit.shape
+  }, ({ recordId, ...args }) => api.edit(recordId, args));
+  register(server, 'list_revisions', 'List recent Markdown revisions with pagination.', {
+    recordId: id, ...historyPage.shape
+  }, ({ recordId, ...args }) => api.history(recordId, args));
+  register(server, 'restore_revision', 'Restore an earlier Markdown revision as a new edit.', { recordId: id, revision },
+    ({ recordId, revision }) => api.restoreRevision(recordId, revision));
+  register(server, 'move_note', 'Move a note you can edit to an existing visible folder using its current folder as a precondition.', {
+    recordId: id, ...move.shape
+  }, ({ recordId, ...args }) => api.move(recordId, args));
+  register(server, 'list_folders', 'List Notes folders visible to the caller.', {},
+    async () => ({ folders: await api.folders() }));
+  register(server, 'create_folder', 'Create a folder below the Notes root or an existing visible folder.', { folder },
+    ({ folder }) => api.createFolder(folder));
+  register(server, 'delete_empty_folder', 'Delete a folder only if it is empty across the vault.', { folder },
+    ({ folder }) => api.deleteFolder(folder));
+  register(server, 'share_note', 'Share an owned note for collaborative editing with selected account IDs or everyone.', {
+    recordId: id, ...sharing.shape
+  }, ({ recordId, ...args }) => api.share(recordId, args));
+  register(server, 'restore_note_file', 'Restore a missing Notes file from its current document history.', { recordId: id },
+    ({ recordId }) => api.restore(recordId));
+  register(server, 'retry_extraction', 'Retry extraction of an owned Source record.', { recordId: id },
+    ({ recordId }) => api.retryIntake(recordId));
   return server;
 }
 
@@ -70,10 +77,10 @@ async function readBody(request) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-export async function serveMcp(request, response, { vault, token }) {
+export async function serveMcp(request, response, { vault, token, api = workspaceApi(vault), authorized = false }) {
   const provided = Buffer.from(request.headers.authorization ?? '');
   const expected = Buffer.from('Bearer ' + token);
-  if (provided.length !== expected.length || !timingSafeEqual(provided, expected)) {
+  if (!authorized && (provided.length !== expected.length || !timingSafeEqual(provided, expected))) {
     response.writeHead(401);
     return response.end();
   }
@@ -97,7 +104,7 @@ export async function serveMcp(request, response, { vault, token }) {
     response.writeHead(400);
     return response.end();
   }
-  const server = buildServer(vault);
+  const server = buildServer(api);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
   response.once('close', () => { void server.close(); });
   await server.connect(transport);

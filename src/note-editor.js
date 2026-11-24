@@ -3,6 +3,7 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import { TableKit } from '@tiptap/extension-table';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { EditorState } from '@tiptap/pm/state';
 import { marked } from 'marked';
 
 const editableNodes = [
@@ -70,7 +71,7 @@ export function createNoteEditor(element, onUpdate, onTransaction) {
   let trailing = '';
   let prior = new Map();
 
-  function load(markdown) {
+  function load(markdown, { resetUndo = false } = {}) {
     original = markdown;
     frontmatter = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/.exec(markdown)?.[0] ?? '';
     newline = markdown.includes('\r\n') ? '\r\n' : '\n';
@@ -97,7 +98,14 @@ export function createNoteEditor(element, onUpdate, onTransaction) {
       gap = '';
     }
     trailing = gap;
-    editor.commands.setContent({ type: 'doc', content: nodes.length ? nodes : [{ type: 'paragraph' }] }, { emitUpdate: false });
+    editor.chain().command(({ tr }) => {
+      tr.setMeta('addToHistory', false);
+      return true;
+    }).setContent({ type: 'doc', content: nodes.length ? nodes : [{ type: 'paragraph' }] }, { emitUpdate: false }).run();
+    if (resetUndo) {
+      const { doc, plugins } = editor.state;
+      editor.view.updateState(EditorState.create({ doc, plugins }));
+    }
     editor.state.doc.forEach(node => {
       const entry = prior.get(node.attrs.sourceKey);
       if (entry) entry.node = node;
@@ -133,7 +141,9 @@ export function createNoteEditor(element, onUpdate, onTransaction) {
         body += rendered.replace(/\n/g, newline) + ending;
       }
     });
-    if (body && !trailing && !original.endsWith(newline) && original === frontmatter) return frontmatter + newline + body;
+    if (body && frontmatter && !trailing && !original.endsWith(newline) && original === frontmatter) {
+      return frontmatter + newline + body;
+    }
     return frontmatter + body + trailing;
   }
 

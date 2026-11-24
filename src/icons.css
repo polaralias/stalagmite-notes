@@ -49,6 +49,9 @@
 .ph.ph-arrow-counter-clockwise:before {
   content: "\e038";
 }
+.ph.ph-arrow-clockwise:before {
+  content: "\e036";
+}
 .ph.ph-x:before {
   content: "\e4f6";
 }

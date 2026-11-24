@@ -1,5 +1,5 @@
-import { change, clone, merge, splice, view } from '@automerge/automerge';
-import { decodeHeads } from '@automerge/automerge-repo';
+import { change, clone, getHeads, merge, splice, view } from '@automerge/automerge';
+import { decodeHeads, encodeHeads } from '@automerge/automerge-repo';
 import { diffChars, diffLines } from 'diff';
 
 // Anchor edits to unchanged lines before looking for smaller changes.
@@ -49,6 +49,7 @@ export function applyMarkdownEdit(document, before, after) {
 // Materialize a separate branch at the exact revision the writer saw.
 // Check the branch contents before merging them into the live document.
 export function mergeMarkdownEdit(handle, heads, before, after, recordImport) {
+  let branchHeads;
   handle.update(current => {
     const baseline = view(current, decodeHeads(heads));
     if (baseline.content !== before) throw new Error('The Markdown edit base is unavailable');
@@ -57,6 +58,8 @@ export function mergeMarkdownEdit(handle, heads, before, after, recordImport) {
       recordImport?.(document);
     });
     if (branch.content !== after) throw new Error('The Markdown patch could not be applied without changing other text');
+    branchHeads = encodeHeads(getHeads(branch));
     return merge(current, branch);
   });
+  return branchHeads;
 }

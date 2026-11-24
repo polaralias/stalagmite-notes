@@ -1,8 +1,10 @@
-# Margin Markdown workspace
+# Markdown workspace
 
-The [feature contract](feature-spec.md) covers the Raw, Input and Knowledge boundaries and offline access. Margin uses Automerge and a guarded filesystem bridge. It runs independently of RKE. The earlier stock Pushwork and Reader comparisons remain as regression baselines.
+The [feature contract](feature-spec.md) covers the Raw, Input and Knowledge boundaries and offline access. The workspace uses Automerge and a guarded filesystem bridge. It runs independently of RKE. The earlier stock Pushwork and Reader comparisons remain as regression baselines.
 
 ## Run
+
+For the authenticated server, single-container deployment, opt-in MCP, and automatic Source intake, see [Hosted vault](docs/hosted-vault.md).
 
 From this directory, run `npm ci`, then `npm test`. The tests use Node.js 24 or newer and installed Google Chrome. Run `npm run dev` to open a loopback demo with synthetic records. It prints the workspace URL, disposable directory, and local MCP endpoint and bearer-token file. Use `npm run dev:spike` for the earlier comparison demo.
 
@@ -20,10 +22,13 @@ For a persistent **local test vault**, run `npm run dev -- --vault C:/path/to/te
 
 ## Standalone workspace
 
-- A responsive folder sidebar, a searchable document list, and a note editor with a source panel. Light and dark themes follow the device setting. Folders in Knowledge correspond to real nested directories.
-- Search matches titles, folder paths and available Knowledge text. Sort by title or arrival date. New note opens a quick capture form with Input and Knowledge destinations. Capture currently needs the local server, while editing previously synced Knowledge works offline.
+- Choose **Studio**, **Current**, or **Signal** under **Appearance**. The app remembers the choice on the device. On a phone, open the folder menu to reach Appearance.
+- Type directly in an open note, or choose **Markdown** to edit its source. Edits save after a short pause and before in-app navigation. A draft stays in browser storage during reload or browser exit until the edit can finish saving. The visual toolbar offers Undo and Redo. **History** previews earlier Automerge revisions and restores a chosen version as a new edit. **Written to vault** indicates that the bridge reports projecting the displayed revision to disk.
+- The pinned Workspace UI package lives in [vendor](vendor/) so installation works from this checkout alone. The earlier workspace-ui package still supports the legacy comparisons. Folders in Knowledge correspond to real nested directories.
+- **New note** opens the full editor for **Notes** or **Data**. Notes use a picker of existing vault folders, including empty folders. Unfiled drafts persist locally. Creating a file and moving it require the server. **File as note** opens a Data record in the full editor and links the new note to the staged record. **Move** keeps the file name, record link, and history.
+- Search matches titles, folder paths and available note text. **Properties** edits YAML frontmatter, including tags and priority. On **Notes**, open **Filters** to require up to ten tags and independently choose any priority, no priority, or a specific priority. Save the combination on this device and reopen it from **Filters** or **Saved views** in the left panel. Offline filters use available note bodies and flag incomplete coverage.
 - The editor supports Markdown headings, lists, checklists, emphasis, block quotes, code and tables. For visual edits it keeps unchanged top-level Markdown blocks byte-for-byte. Unsupported constructs appear as preserved source blocks. Switch to Markdown to edit those directly.
-- Recover competing file save opens the current and recovered versions side by side and lets the reader download the retained bytes. Linked Raw originals are cached when a person opens the Knowledge note. Input drafts are read from the server.
+- **Recover competing file save** opens the current and recovered versions side by side and lets the reader download the retained bytes. **Restore file** recreates a missing disk file from the existing note and history. Linked **Source** originals are cached when a person opens a note. **Data** records are read from the server.
 - The local restore test stops the server, copies the vault as a unit, then verifies the moved note, Raw bytes, stable IDs and historic Automerge revision in a different directory. Shut down the server and finish any interrupted publication before copying. Include Knowledge, Input, Raw, the catalogue, recovery records and Automerge storage. Treat the bearer-token file as a credential if it is included in a backup.
 
 The design takes visual cues from [Papyra](https://papyra.app/), folder-based navigation from [SilverBullet](https://silverbullet.md/features), source and project context from [Deckle](https://github.com/authorTom/deckle), and quick capture from [Memos](https://usememos.com/). No RKE checkout is needed to start or test the workspace.

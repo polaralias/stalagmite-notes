@@ -9,15 +9,27 @@ import { NodeFSStorageAdapter } from '@automerge/automerge-repo-storage-nodefs';
 import { WebSocketServer } from 'ws';
 import { serveMcp } from './mcp.mjs';
 import { openVault } from './vault.mjs';
+import { hostedHttp } from './hosted-http.mjs';
+import { startIntake } from './intake.mjs';
 import { z } from 'zod';
 
 const dist = fileURLToPath(new URL('./dist/', import.meta.url));
+const assetName = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+async function buildAssets() {
+  const entries = await readdir(join(dist, 'assets'), { withFileTypes: true }).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+    return [];
+  });
+  return entries.filter(entry => entry.isFile() && assetName.test(entry.name)).map(entry => entry.name);
+}
+
 const types = {
   '.css': 'text/css',
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.woff': 'font/woff',
   '.woff2': 'font/woff2',
+  '.ttf': 'font/ttf',
   '.png': 'image/png',
   '.webmanifest': 'application/manifest+json',
   '.wasm': 'application/wasm'
@@ -27,10 +39,11 @@ const captureInput = z.object({
   kind: z.enum(['input', 'knowledge']),
   title: z.string().trim().min(1).max(180),
   markdown: z.string().min(1).max(64 * 1024),
-  folder: z.string().max(240).optional()
+  folder: z.string().max(240).optional(),
+  sourceId: z.uuid().optional()
 });
 
-async function capture(request, response, vault) {
+async function writeRecord(request, response, action, status = 200) {
   if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
     response.writeHead(415);
     return response.end();
@@ -47,31 +60,33 @@ async function capture(request, response, vault) {
   }
   let record;
   try {
-    const { kind, ...write } = captureInput.parse(JSON.parse(Buffer.concat(parts)));
-    record = await vault.deposit(kind, write);
+    record = await action(JSON.parse(Buffer.concat(parts)));
   } catch (error) {
     response.writeHead(400, { 'Content-Type': 'application/json' });
     return response.end(JSON.stringify({ error: error instanceof z.ZodError ? 'Check the title, folder and note.' : error.message }));
   }
-  response.writeHead(201, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+  response.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
   response.end(JSON.stringify(record));
 }
 
-export async function startServer({ relayDirectory, rawFile, rkeRecord, workspaceRoot, token, bridgeOptions = {}, pollMs = 300, port = 0 }) {
-  if (workspaceRoot && !token) throw new Error('Workspace requires an MCP token');
+export async function startServer({ relayDirectory, rawFile, rkeRecord, workspaceRoot, token, bridgeOptions = {}, pollMs = 300,
+  port = 0, bind = '127.0.0.1', hosted }) {
+  if (workspaceRoot && !token && !hosted) throw new Error('Workspace requires a local demo MCP token');
+  const publicOrigin = hosted && new URL(hosted.origin);
   await initSubduction();
   const sockets = new WebSocketServer({ noServer: true });
   const repo = new Repo({
-    network: [new WebSocketServerAdapter(sockets)],
+    network: hosted ? [] : [new WebSocketServerAdapter(sockets)],
     storage: new NodeFSStorageAdapter(relayDirectory)
   });
-  const vault = workspaceRoot ? await openVault({ ...bridgeOptions, root: workspaceRoot, repo }) : undefined;
+  const vault = workspaceRoot ? await openVault({ ...bridgeOptions, root: workspaceRoot, repo,
+    ...(hosted && { defaultOwner: hosted.accounts.bootstrapId, hostPaths: hosted.paths }) }) : undefined;
+  const hostedRequest = hosted && hostedHttp({ vault, accounts: hosted.accounts, origin: publicOrigin.origin,
+    mcpEnabled: hosted.mcpEnabled, intake: Boolean(hosted.extractor), oauth: hosted.oauth });
   const rawPath = '/originals/fixture.png';
   const rawDigest = rawFile && createHash('sha256').update(await readFile(rawFile)).digest('hex');
-  const assets = await readdir(join(dist, 'assets'));
   const staticFiles = new Map([['/', 'index.html'], ['/sw.js', 'sw.js'], ['/manifest.webmanifest', 'manifest.webmanifest']]);
   for (const size of [192, 512]) staticFiles.set('/icon-' + size + '.png', 'icon-' + size + '.png');
-  for (const asset of assets) staticFiles.set('/assets/' + asset, 'assets/' + asset);
   let rootUrl;
   let origin;
   let scanError;
@@ -89,18 +104,38 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
   };
 
   const http = createServer(async (request, response) => {
-    if (request.headers.host !== new URL(origin).host ||
-      (request.headers.origin && request.headers.origin !== origin)) {
+    if (request.headers.host !== (publicOrigin ?? new URL(origin)).host ||
+      (!hosted &&
+      (request.headers.origin && request.headers.origin !== origin))) {
       response.writeHead(403);
       return response.end();
     }
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    const { pathname } = new URL(request.url, 'http://localhost');
     try {
-      if (pathname === '/offline-assets.json') return json(response, ['/', ...assets.map(asset => '/assets/' + asset)]);
+      const url = new URL(request.url, 'http://localhost');
+      const { pathname } = url;
+      if (pathname === '/offline-assets.json') {
+        return json(response, ['/', ...(await buildAssets()).map(asset => '/assets/' + asset)]);
+      }
+      if (hostedRequest && await hostedRequest(request, response, url, scanError)) return;
+      if (!hosted) {
       if (vault && pathname === '/mcp') return await serveMcp(request, response, { vault, token });
       if (vault && pathname === '/capture' && request.method === 'POST' && request.headers.origin === origin) {
-        return await capture(request, response, vault);
+        return await writeRecord(request, response, data => {
+          const { kind, sourceId, ...write } = captureInput.parse(data);
+          return vault.deposit(kind, { ...write, sourceIds: sourceId ? [sourceId] : [], existingFolder: true });
+        }, 201);
+      }
+      if (vault && pathname === '/move' && request.method === 'POST' && request.headers.origin === origin) {
+        return await writeRecord(request, response, data => {
+          const { id, ...move } = z.object({
+            id: z.uuid(), from: z.string().max(240), folder: z.string().max(240)
+          }).parse(data);
+          return vault.move(id, move);
+        });
+      }
+      if (vault && pathname === '/restore-file' && request.method === 'POST' && request.headers.origin === origin) {
+        return await writeRecord(request, response, data => vault.restoreFile(z.object({ id: z.uuid() }).parse(data).id));
       }
       if (vault && pathname === '/workspace.json') {
         const id = new URL(request.url, origin).searchParams.get('id');
@@ -110,7 +145,9 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
         const recoveries = (await vault.recoveries())
           .filter(item => item.recordId === note?.id)
           .map(item => ({ href: '/recovery/' + item.id }));
-        return json(response, { notes, note, sources, records: vault.list(), rkeRecord, recoveries, scanError });
+        const projectedHeads = note && vault.projectedHeads(note.id);
+        const folders = await vault.folders();
+        return json(response, { notes, note, sources, records: vault.list(), rkeRecord, recoveries, scanError, projectedHeads, folders });
       }
       const recordPath = /^\/records\/([a-f0-9-]{36})$/.exec(pathname);
       if (vault && recordPath) {
@@ -143,28 +180,39 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
         response.writeHead(200, { 'Content-Type': 'image/png', 'Content-Length': raw.length });
         return response.end(raw);
       }
-      const file = staticFiles.get(pathname);
-      if (!file) {
+      }
+      let file = staticFiles.get(pathname);
+      if (pathname.startsWith('/assets/')) {
+        const name = pathname.slice('/assets/'.length);
+        if (assetName.test(name) && (await buildAssets()).includes(name)) file = 'assets/' + name;
+      }
+      const bytes = file && await readFile(join(dist, file)).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!bytes) {
         response.writeHead(404);
         return response.end();
       }
+      if (pathname === '/' || pathname === '/sw.js') response.setHeader('Cache-Control', 'no-cache');
       response.writeHead(200, { 'Content-Type': types[file.slice(file.lastIndexOf('.'))] || 'application/octet-stream' });
-      response.end(await readFile(join(dist, file)));
+      response.end(bytes);
     } catch (error) {
       response.destroy(error);
     }
   });
   http.on('upgrade', (request, socket, head) => {
-    if (request.url !== '/repo' || request.headers.host !== new URL(origin).host ||
+    if (hosted || request.url !== '/repo' || request.headers.host !== new URL(origin).host ||
       (request.headers.origin && request.headers.origin !== origin)) return socket.destroy();
     sockets.handleUpgrade(request, socket, head, client => sockets.emit('connection', client, request));
   });
   await new Promise((resolve, reject) => {
     http.once('error', reject);
-    http.listen(port, '127.0.0.1', resolve);
+    http.listen(port, bind, resolve);
   });
-  origin = 'http://127.0.0.1:' + http.address().port;
+  origin = publicOrigin?.origin ?? 'http://127.0.0.1:' + http.address().port;
   const timer = vault && pollMs > 0 ? setInterval(tick, pollMs) : undefined;
+  const intake = hosted?.extractor && startIntake(vault, hosted.accounts.bootstrapId, hosted.extractor,
+    { interval: hosted.intakeInterval });
   tick();
   return {
     origin,
@@ -178,6 +226,7 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
     },
     async close() {
       clearInterval(timer);
+      await intake?.close();
       await scanning;
       for (const client of sockets.clients) client.terminate();
       await repo.shutdown();

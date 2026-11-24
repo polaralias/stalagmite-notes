@@ -1,0 +1,32 @@
+services:
+  vault:
+    image: markdown-vault:local
+    build: .
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+    mem_limit: 1536m
+    pids_limit: 128
+    ports:
+      - "127.0.0.1:${VAULT_PORT:-8765}:8765"
+    environment:
+      APP_ORIGIN: "${APP_ORIGIN:-http://127.0.0.1:8765}"
+      ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
+      ADMIN_PASSWORD_FILE: /run/secrets/vault_admin_password
+      MCP_ENABLED: "${MCP_ENABLED:-false}"
+      MCP_OAUTH_CLIENT_ID: "${MCP_OAUTH_CLIENT_ID:-workspace-mcp}"
+      MCP_OAUTH_CLIENT_SECRET: "${MCP_OAUTH_CLIENT_SECRET:-}"
+      MCP_OAUTH_REDIRECT_URI: "${MCP_OAUTH_REDIRECT_URI:-}"
+      OCR_LANGUAGE: "${OCR_LANGUAGE:-eng}"
+    volumes:
+      - "${VAULT_NOTES:-./local-vault/notes}:/vault/notes"
+      - "${VAULT_DATA:-./local-vault/data}:/vault/data"
+      - "${VAULT_SOURCE:-./local-vault/source}:/vault/source"
+      - "${VAULT_STATE:-./local-vault/state}:/vault/state"
+    secrets:
+      - vault_admin_password
+secrets:
+  vault_admin_password:
+    file: "${VAULT_ADMIN_SECRET:-./local-vault/admin-password.txt}"

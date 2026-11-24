@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -14,6 +14,20 @@ import { startServer } from '../server.mjs';
 import { applyMarkdownEdit } from '../src/markdown-edit.js';
 
 const fixture = '# One record\n\nPhone paragraph.\n\nServer paragraph.\n';
+
+test('running preview serves assets added by a later build', async t => {
+  const server = await startServer(await setup());
+  t.after(() => server.close());
+  const name = 'preview-check-' + randomBytes(8).toString('hex') + '.js';
+  const path = new URL('../dist/assets/' + name, import.meta.url);
+  await writeFile(path, 'export {};', { flag: 'wx' });
+  t.after(() => unlink(path));
+  const href = '/assets/' + name;
+  const response = await fetch(server.origin + href);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'export {};');
+  assert.ok((await (await fetch(server.origin + '/offline-assets.json')).json()).includes(href));
+});
 
 async function setup() {
   const root = await mkdtemp(join(tmpdir(), 'markdown-workspace-build-'));
@@ -92,25 +106,38 @@ test('MCP Raw → Input → Knowledge, stable rename, offline phone edit and ori
   await context.setOffline(true);
   page = await context.newPage();
   await page.goto(server.origin + note.href);
+  const visual = page.getByRole('textbox', { name: 'Visual Markdown editor' });
+  await visual.waitFor();
+  assert.equal(await visual.getAttribute('contenteditable'), 'true');
+  assert.equal(await page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
+  await page.getByRole('button', { name: 'Sources', exact: true }).tap();
   await page.getByRole('button', { name: 'Open original' }).tap();
   assert.deepEqual(Buffer.from(await page.getByRole('img', { name: 'My original.png' }).evaluate(async image => {
     await image.decode();
     return [...new Uint8Array(await (await fetch(image.src)).arrayBuffer())];
   })), original);
-  await page.getByRole('button', { name: 'Markdown', exact: true }).tap();
-  const source = page.getByRole('textbox', { name: 'Full Markdown source' });
-  await source.fill(fixture.replace('Phone paragraph.', 'Phone edited offline.'));
-  await page.getByRole('button', { name: 'Save', exact: true }).tap();
+  await visual.getByText('Phone paragraph.', { exact: true }).tap();
+  await page.keyboard.press('Home');
+  await page.keyboard.press('Shift+End');
+  assert.equal(await page.evaluate(() => getSelection().toString()), 'Phone paragraph.');
+  await page.getByRole('button', { name: 'Bold', exact: true }).tap();
+  assert.equal(await visual.locator('strong').textContent({ timeout: 3_000 }), 'Phone paragraph.');
+  await page.getByRole('button', { name: 'Undo', exact: true }).tap();
+  assert.equal(await visual.locator('strong').count(), 0);
+  await page.getByRole('button', { name: 'Redo', exact: true }).tap();
+  assert.equal(await visual.locator('strong').textContent({ timeout: 3_000 }), 'Phone paragraph.');
   await page.waitForFunction(() => document.querySelector('[data-save-status]').textContent === 'Saved on this device');
+  await page.getByRole('heading', { name: 'One record', exact: true }).first().tap();
   const disk = await readFile(renamed, 'utf8');
   await writeFile(renamed, disk.replace('Server paragraph.', 'Server edited directly.'));
   await server.vault.scan();
   await context.setOffline(false);
   await eventually(async () => {
     const text = await readFile(renamed, 'utf8');
-    return text.includes('Phone edited offline.') && text.includes('Server edited directly.');
+    return text.includes('**Phone paragraph.**') && text.includes('Server edited directly.');
   });
   await page.waitForFunction(() => document.querySelector('[data-markdown]').value.includes('Server edited directly.'));
+  await page.getByText('Written to vault', { exact: true }).waitFor({ timeout: 12_000 });
 });
 
 test('guarded write-back retains a late atomic save through interrupted publication and server restart', { timeout: 50_000 }, async t => {
