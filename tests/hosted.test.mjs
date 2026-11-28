@@ -21,7 +21,7 @@ const password = 'local-fixture-password';
 const secret = 'test-client-secret-at-least-32-characters';
 const staff = { username: 'admin', password };
 
-async function setup(t, { enabled = true, oauth = false, bootstrap = staff, google: upstream } = {}) {
+async function setup(t, { enabled = true, oauth = false, redirectUri, bootstrap = staff, google: upstream } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'hosted-vault-test-'));
   const root = join(tmp, 'state');
   const notes = join(tmp, 'notes');
@@ -34,7 +34,8 @@ async function setup(t, { enabled = true, oauth = false, bootstrap = staff, goog
   await new Promise(resolve => socket.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
   const google = upstream && openGoogleSignIn({ origin, accounts, clientId: 'google-test', clientSecret: 'google-secret', ...upstream });
-  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, google, clientId: 'vault-test', clientSecret: secret });
+  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, google,
+    clientId: 'vault-test', clientSecret: secret, redirectUri });
   const server = await startServer({
     workspaceRoot: root, relayDirectory: join(root, 'automerge'), port, pollMs: 80,
     hosted: { origin, accounts, mcpEnabled: enabled, oauth: oidc, google, extractor: documentExtractor(), intakeInterval: 60,
@@ -55,6 +56,19 @@ async function setup(t, { enabled = true, oauth = false, bootstrap = staff, goog
     return response.headers.get('set-cookie').split(';')[0];
   }
   return { ...server, root, notes, data, source, call, login };
+}
+
+async function oauthCallback(t) {
+  const receiver = createHttpServer((request, response) => {
+    if (new URL(request.url, 'http://127.0.0.1').pathname !== '/oauth/callback') {
+      response.writeHead(404).end();
+      return;
+    }
+    response.writeHead(200, { 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' }).end('Callback');
+  });
+  await new Promise(resolve => receiver.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise(resolve => receiver.close(resolve)));
+  return `http://127.0.0.1:${receiver.address().port}/oauth/callback`;
 }
 
 async function eventually(action) {
@@ -379,11 +393,12 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
   await new Promise(resolve => upstream.listen(0, '::1', resolve));
   t.after(() => new Promise(resolve => upstream.close(resolve)));
   const upstreamOrigin = 'http://localhost:' + upstream.address().port;
-  const server = await setup(t, { oauth: true, google: { email, keys, fetchToken, authorizationEndpoint: upstreamOrigin + '/authorize' },
+  const callback = await oauthCallback(t);
+  const server = await setup(t, { oauth: true, redirectUri: callback,
+    google: { email, keys, fetchToken, authorizationEndpoint: upstreamOrigin + '/authorize' },
     bootstrap: { username: 'admin', password: 'admin' } });
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
-  const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
   const provider = (page, identity) => {
     const value = randomUUID();
     identities.set(value, identity);
@@ -430,7 +445,6 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
   agentPage.on('response', response => agentSteps.push([new URL(response.url()).pathname, response.status()]));
   agentPage.on('console', message => { if (message.type() === 'error') agentSteps.push(message.text().slice(0, 180)); });
   await provider(agentPage, { email: 'reader@gmail.com', sub: 'reader-identity' });
-  await agentPage.route(/^https:\/\/chatgpt\.com\/connector_platform_oauth_redirect/, route => route.fulfill({ body: 'Callback' }));
   const verifier = 'a'.repeat(43);
   const resource = server.origin + '/mcp';
   const params = new URLSearchParams({ client_id: 'vault-test', response_type: 'code', redirect_uri: callback,
@@ -474,7 +488,8 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
 });
 
 test('MCP OAuth authorizes the signed-in account and binds access to MCP', { timeout: 45_000 }, async t => {
-  const server = await setup(t, { oauth: true });
+  const callback = await oauthCallback(t);
+  const server = await setup(t, { oauth: true, redirectUri: callback });
   const browser = await chromium.launch({ channel: 'chrome' });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -484,8 +499,6 @@ test('MCP OAuth authorizes the signed-in account and binds access to MCP', { tim
     redirects.push(response.request().method() + ' ' + url.pathname.split('/').slice(0, 3).join('/') + ' ' + response.status());
   });
   page.on('console', message => { if (message.type() === 'error') redirects.push(message.text().slice(0, 180)); });
-  await page.route(/^https:\/\/chatgpt\.com\/connector_platform_oauth_redirect/, route => route.fulfill({ body: 'Callback' }));
-  const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
   const verifier = 'a'.repeat(43);
   const params = new URLSearchParams({
     client_id: 'vault-test', response_type: 'code', redirect_uri: callback, code_challenge_method: 'S256',
