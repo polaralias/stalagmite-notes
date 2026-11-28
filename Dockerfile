@@ -8,6 +8,7 @@ COPY src/ ./src/
 COPY packages/workspace-ui/ ./packages/workspace-ui/
 COPY public/ ./public/
 RUN npm run build
+RUN npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 
 FROM node:24-bookworm-slim
 ARG TIKA_VERSION=3.3.3
@@ -21,8 +22,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/dist ./dist
+COPY LICENSE NOTICE ./
 COPY *.mjs ./
-COPY src/markdown-edit.js ./src/markdown-edit.js
+COPY src/markdown-edit.js src/bm25.js src/note-properties.js ./src/
 RUN mkdir -p /vault/notes /vault/data /vault/source /vault/state && chown -R node:node /vault
 ENV NODE_ENV=production BIND=0.0.0.0 PORT=8765 TIKA_JAR=/opt/tika/tika.jar \
     NOTES_DIR=/vault/notes DATA_DIR=/vault/data SOURCE_DIR=/vault/source APP_STATE_DIR=/vault/state

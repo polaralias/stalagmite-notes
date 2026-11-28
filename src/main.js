@@ -16,7 +16,15 @@ async function loadSettings() {
   try {
     const id = route.get('id');
     const response = await fetch('/workspace.json' + (id ? '?id=' + encodeURIComponent(id) : ''));
-    if (response.status === 401) { setAccount(); return undefined; }
+    if (response.status === 401) {
+      setAccount();
+      const signIn = await response.json().catch(() => ({}));
+      return { signIn: true, googleSignIn: signIn.googleSignIn };
+    }
+    if (response.status === 403 && (await response.json()).passwordChangeRequired) {
+      setAccount();
+      return { passwordChangeRequired: true };
+    }
     if (!response.ok) throw new Error('Could not load the workspace');
     const settings = await response.json();
     setAccount(settings.user);
@@ -126,8 +134,8 @@ try {
   const settings = await loadSettings();
   navigator.serviceWorker.register('/sw.js').catch(error => console.error(error));
   const kind = route.get('app');
-  if (!settings) {
-    renderSignIn(container);
+  if (!settings || settings.signIn || settings.passwordChangeRequired) {
+    renderSignIn(container, { passwordChangeRequired: settings?.passwordChangeRequired, googleSignIn: settings?.googleSignIn });
   } else if (kind === 'rke' && settings.rkeRecord) {
     mountWorkspace(container, rkeAdapter(settings.rkeRecord));
   } else if (settings.records) {

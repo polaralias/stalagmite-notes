@@ -22,7 +22,7 @@ Independent edits should combine automatically. If two people replace the same p
 
 ### Shared workspace UI and editor
 
-Build a reusable UI package for RKE and the Markdown workspace. Use the readability pass in RKE commit `55a4111` on `feat/integrated-tasks-visualisation` as the baseline, including the desktop and phone layouts and their build sources. Extract shared styles, navigation, Reader layout, source context and responsive controls from the source files. Each app supplies its own data, routes, permissions and available actions. [Desktop prototype](../../../rke/docs/prototypes/09-desktop-workspace.html) · [Mobile prototype](../../../rke/docs/prototypes/08-mobile-workspace.html) · [Build sources and instructions](../../../rke/docs/prototypes/README.md)
+Build a reusable UI package for RKE and the Markdown workspace. Use the readability pass in RKE commit `55a4111` on `feat/integrated-tasks-visualisation` as the baseline, including the desktop and phone layouts and their build sources. Extract shared styles, navigation, Reader layout, source context and responsive controls from the source files. Each app supplies its own data, routes, permissions and available actions. Desktop prototype (`docs/prototypes/09-desktop-workspace.html` in RKE) · Mobile prototype (`docs/prototypes/08-mobile-workspace.html` in RKE) · Build sources and instructions (`docs/prototypes/README.md` in RKE)
 
 Add a reusable Markdown editor on top of the shared UI. Both apps should be able to use it with their own load and save behavior. Keep vault sync, document storage and RKE task behavior at the app boundary. Start by testing an existing editor component with the shared styles and touch controls.
 

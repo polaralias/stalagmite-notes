@@ -3,7 +3,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
 import { encodedSource, dataMarkdown, folder, historyPage, kind, markdown, move, noteEdit, recordId as id, requestId,
-  revision, sharing, sourceIds, title, workspaceApi } from './workspace-api.mjs';
+  revision, searchInput, sharing, sourceIds, title, workspaceApi } from './workspace-api.mjs';
 
 const maxEncoded = encodedSource.maxLength;
 
@@ -22,7 +22,7 @@ function register(server, name, description, inputSchema, action) {
 }
 
 function buildServer(api) {
-  const server = new McpServer({ name: 'Markdown workspace', version: '0.2.0' });
+  const server = new McpServer({ name: 'Stalagmite', version: '0.2.0' });
   register(server, 'store_raw_file', 'Upload original bytes to Source and return its record link. Hosted intake queues an extraction.', {
     requestId, name: title, dataBase64: encodedSource
   }, args => api.upload(args));
@@ -36,6 +36,8 @@ function buildServer(api) {
     ({ fromId, toId }) => api.link(fromId, toId));
   register(server, 'list_records', 'List visible Notes, Data or Source records.', { kind: kind.optional() },
     ({ kind }) => ({ records: api.list(kind) }));
+  register(server, 'search_notes', 'Search visible notes using the library’s BM25 ranking. Optionally scope to a folder, Data or Source filenames.',
+    searchInput.shape, args => api.search(args));
   register(server, 'read_markdown', 'Read a Note or Data record and its revision. Pass a revision to preview a historical version.', {
     recordId: id, revision: revision.optional()
   }, ({ recordId, revision }) => api.read(recordId, revision));

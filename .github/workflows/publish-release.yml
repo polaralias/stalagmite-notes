@@ -1,0 +1,39 @@
+name: Publish release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Publish verified GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft)"; then
+            if [[ "$draft" == true ]]; then
+              gh release edit "$tag" --draft=false --verify-tag
+            fi
+          else
+            gh release create "$tag" --verify-tag --generate-notes --title "$tag"
+          fi

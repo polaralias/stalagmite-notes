@@ -48,12 +48,12 @@ export function applyMarkdownEdit(document, before, after) {
 
 // Materialize a separate branch at the exact revision the writer saw.
 // Check the branch contents before merging them into the live document.
-export function mergeMarkdownEdit(handle, heads, before, after, recordImport) {
+export function mergeMarkdownEdit(handle, heads, before, after, recordImport, message) {
   let branchHeads;
   handle.update(current => {
     const baseline = view(current, decodeHeads(heads));
     if (baseline.content !== before) throw new Error('The Markdown edit base is unavailable');
-    const branch = change(clone(baseline), document => {
+    const branch = change(clone(baseline), message ? { message } : {}, document => {
       applyMarkdownEdit(document, before, after);
       recordImport?.(document);
     });

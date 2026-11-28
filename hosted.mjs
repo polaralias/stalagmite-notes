@@ -1,8 +1,9 @@
-import { readFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { openAccounts } from './accounts.mjs';
 import { documentExtractor } from './intake.mjs';
 import { openMcpOAuth } from './mcp-oauth.mjs';
+import { openGoogleSignIn } from './google-oauth.mjs';
 import { startServer } from './server.mjs';
 
 process.umask(0o077);
@@ -21,15 +22,26 @@ const data = resolve(config('DATA_DIR', './local-vault/data'));
 const source = resolve(config('SOURCE_DIR', './local-vault/source'));
 const mounts = [root, notes, data, source];
 if (new Set(mounts).size !== mounts.length) throw new Error('Use distinct state, Notes, Data, and Source directories');
-const bootstrapFile = config('ADMIN_PASSWORD_FILE');
-const accounts = await openAccounts(root, async () => ({
-  username: config('ADMIN_USERNAME', 'admin'),
-  password: bootstrapFile ? (await readFile(bootstrapFile, 'utf8')).replace(/\r?\n$/, '') : undefined
-}), origin.protocol === 'https:');
+const adminGoogleEmail = config('ADMIN_GOOGLE_EMAIL');
+const googleClientId = config('MCP_OAUTH_GOOGLE_CLIENT_ID');
+const googleClientSecret = config('MCP_OAUTH_GOOGLE_CLIENT_SECRET');
+if ([adminGoogleEmail, googleClientId, googleClientSecret].some(Boolean) &&
+    ![adminGoogleEmail, googleClientId, googleClientSecret].every(Boolean)) {
+  throw new Error('Google sign-in requires ADMIN_GOOGLE_EMAIL, MCP_OAUTH_GOOGLE_CLIENT_ID and MCP_OAUTH_GOOGLE_CLIENT_SECRET');
+}
+const accounts = await openAccounts(root, () => {
+  const configuredPassword = config('ADMIN_PASSWORD', 'admin');
+  const password = adminGoogleEmail && configuredPassword === 'admin' ? randomUUID() : configuredPassword;
+  if (password === 'admin' && !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) {
+    throw new Error('Set a strong ADMIN_PASSWORD before bootstrapping a publicly addressed vault');
+  }
+  return { username: config('ADMIN_USERNAME', 'admin'), password };
+}, origin.protocol === 'https:', { adminGoogleEmail });
+const google = adminGoogleEmail && openGoogleSignIn({ accounts, origin: origin.origin, clientId: googleClientId, clientSecret: googleClientSecret });
 const mcpEnabled = config('MCP_ENABLED') === 'true';
 const oauthSecret = config('MCP_OAUTH_CLIENT_SECRET');
-const oauth = mcpEnabled && oauthSecret ? await openMcpOAuth({
-  accounts, directory: root, origin: origin.origin,
+const oauth = (mcpEnabled || google) && oauthSecret ? await openMcpOAuth({
+  accounts, google, directory: root, origin: origin.origin,
   clientId: config('MCP_OAUTH_CLIENT_ID', 'workspace-mcp'), clientSecret: oauthSecret,
   redirectUri: config('MCP_OAUTH_REDIRECT_URI')
 }) : undefined;
@@ -38,13 +50,13 @@ const live = await startServer({
   hosted: {
     origin: origin.origin,
     accounts,
-    mcpEnabled, oauth,
+    mcpEnabled, oauth, google,
     paths: { knowledge: notes, input: data, raw: source, recovery: join(notes, '.workspace-recovery'),
       dataRecovery: join(data, '.workspace-recovery') },
     extractor: documentExtractor({ tikaJar: config('TIKA_JAR', undefined), ocrLanguage: config('OCR_LANGUAGE', 'eng') })
   }
 });
-console.log('Markdown workspace:', live.origin);
+console.log('Stalagmite:', live.origin);
 const stop = () => void live.close().then(() => oauth?.close()).catch(() => { process.exitCode = 1; });
 process.once('SIGINT', stop);
 process.once('SIGTERM', stop);

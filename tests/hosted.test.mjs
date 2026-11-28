@@ -2,38 +2,42 @@ import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:net';
+import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
+import { createLocalJWKSet, exportJWK, generateKeyPair, SignJWT } from 'jose';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { openAccounts } from '../accounts.mjs';
 import { documentExtractor } from '../intake.mjs';
 import { openMcpOAuth } from '../mcp-oauth.mjs';
+import { openGoogleSignIn } from '../google-oauth.mjs';
 import { startServer } from '../server.mjs';
 
 const password = 'local-fixture-password';
 const secret = 'test-client-secret-at-least-32-characters';
 const staff = { username: 'admin', password };
 
-async function setup(t, { enabled = true, oauth = false } = {}) {
+async function setup(t, { enabled = true, oauth = false, bootstrap = staff, google: upstream } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'hosted-vault-test-'));
   const root = join(tmp, 'state');
   const notes = join(tmp, 'notes');
   const data = join(tmp, 'data');
   const source = join(tmp, 'source');
-  const accounts = await openAccounts(root, staff, false);
+  const accounts = await openAccounts(root, bootstrap, false, { adminGoogleEmail: upstream?.email });
   const socket = createServer();
   await new Promise(resolve => socket.listen(0, '127.0.0.1', resolve));
   const port = socket.address().port;
   await new Promise(resolve => socket.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
-  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, clientId: 'vault-test', clientSecret: secret });
+  const google = upstream && openGoogleSignIn({ origin, accounts, clientId: 'google-test', clientSecret: 'google-secret', ...upstream });
+  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, google, clientId: 'vault-test', clientSecret: secret });
   const server = await startServer({
     workspaceRoot: root, relayDirectory: join(root, 'automerge'), port, pollMs: 80,
-    hosted: { origin, accounts, mcpEnabled: enabled, oauth: oidc, extractor: documentExtractor(), intakeInterval: 60,
+    hosted: { origin, accounts, mcpEnabled: enabled, oauth: oidc, google, extractor: documentExtractor(), intakeInterval: 60,
       paths: { knowledge: notes, input: data, raw: source, recovery: join(notes, '.workspace-recovery'),
         dataRecovery: join(data, '.workspace-recovery') } }
   });
@@ -61,6 +65,99 @@ async function eventually(action) {
   }
   assert.fail('Expected state was not reached');
 }
+
+test('the default admin must set a new password before using the vault', { timeout: 45_000 }, async t => {
+  const server = await setup(t, { bootstrap: { username: 'admin', password: 'admin' } });
+  const firstLogin = await server.call('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin' } });
+  assert.equal(firstLogin.status, 200);
+  assert.equal(firstLogin.body.mustChangePassword, true);
+  const setupCookie = firstLogin.headers.get('set-cookie').split(';')[0];
+  const restricted = { cookie: setupCookie };
+  const blocked = await server.call('/workspace.json', restricted);
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.body.passwordChangeRequired, true);
+  assert.equal((await server.call('/api/records', restricted)).status, 403);
+  assert.equal((await server.call('/api/token', { ...restricted, method: 'POST' })).status, 403);
+  assert.equal((await server.call('/api/password', { ...restricted, method: 'POST', body: { password: 'admin' } })).status, 400);
+
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 320, height: 740 }, colorScheme: 'light' });
+  await page.goto(server.origin);
+  await page.getByRole('heading', { name: 'Sign in' }).waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await page.getByRole('combobox', { name: 'Theme' }).selectOption('light');
+  await page.getByLabel('Username').fill('admin');
+  await page.getByLabel('Password', { exact: true }).fill('admin');
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  await page.getByRole('heading', { name: 'Set a new password' }).waitFor();
+  await page.reload();
+  assert.equal(await page.getByRole('combobox', { name: 'Theme' }).inputValue(), 'light');
+  await page.getByLabel('New password', { exact: true }).fill(password);
+  await page.getByLabel('Confirm new password', { exact: true }).fill(password + '-typo');
+  await page.getByRole('button', { name: 'Save password' }).click();
+  await page.getByText('The passwords do not match.').waitFor();
+  await page.getByLabel('Confirm new password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Save password' }).click();
+  await page.locator('.split-shell').waitFor();
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  assert.equal((await server.call('/api/session', restricted)).status, 401);
+  assert.equal((await server.call('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin' } })).status, 401);
+  assert.ok(await server.login('admin'));
+});
+
+test('library, HTTP and MCP share permission-scoped BM25 results', { timeout: 45_000 }, async t => {
+  const server = await setup(t);
+  const { call, login } = server;
+  const admin = await login('admin');
+  await call('/api/users', { method: 'POST', cookie: admin, body: { username: 'reader', password } });
+  const reader = await login('reader');
+  const token = (await call('/api/token', { method: 'POST', cookie: reader })).body.token;
+  const agent = new Client({ name: 'search-test', version: '1' });
+  await agent.connect(new StreamableHTTPClientTransport(new URL(server.origin + '/mcp'),
+    { requestInit: { headers: { Authorization: 'Bearer ' + token } } }));
+  t.after(() => agent.close());
+  const create = async (cookie, title, markdown) => {
+    const { status, body } = await call('/api/records', { method: 'POST', cookie,
+      body: { requestId: randomUUID(), kind: 'knowledge', title, markdown } });
+    assert.equal(status, 201);
+    return body;
+  };
+  const best = await create(reader, 'Old name', '---\ntitle: Café budget\ntags: [planning]\n---\nShort note.');
+  const other = await create(reader, 'Longer note', 'An annual budget for the cafe. ' + 'Other words. '.repeat(40));
+  const args = { query: 'cafe budg' };
+  const url = '/api/search?' + new URLSearchParams(args);
+  const search = async () => (await call(url, { cookie: reader })).body;
+  const original = await search();
+  assert.deepEqual(original.results.map(result => result.id), [best.id, other.id]);
+  assert.equal(original.results[0].title, 'Café budget');
+  assert.equal((await call(url)).status, 401);
+  await create(admin, 'Private cafe budget', 'Confidential material.');
+  assert.deepEqual(await search(), original);
+  assert.deepEqual((await agent.callTool({ name: 'search_notes', arguments: args })).structuredContent, original);
+  assert.deepEqual((await call(url, { token })).body, original);
+  const pageTwo = (await call(url + '&offset=1&limit=1', { cookie: reader })).body;
+  assert.deepEqual(pageTwo, { results: [original.results[1]], total: 2 });
+
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  await page.goto(server.origin);
+  await page.getByLabel('Username').fill('reader');
+  await page.getByLabel('Password', { exact: true }).fill(password);
+  await page.getByRole('button', { name: 'Sign in' }).click();
+  const received = page.waitForResponse(response => response.url().includes('/api/search?') && response.ok());
+  await page.getByRole('searchbox').fill(args.query);
+  assert.deepEqual(await (await received).json(), original);
+  await page.getByText('2 records', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('.record-row .row-heading strong').allTextContents(), ['Café budget', 'Longer note']);
+
+  const path = '/api/records/' + best.id;
+  const read = (await call(path, { cookie: reader })).body;
+  assert.equal((await call(path, { method: 'PATCH', cookie: reader,
+    body: { revision: read.revision, markdown: 'The revised forecast.' } })).status, 200);
+  assert.deepEqual((await search()).results.map(result => result.id), [other.id]);
+});
 
 test('hosted accounts, editable shared notes, private views, API, MCP and extraction', { timeout: 55_000 }, async t => {
   const server = await setup(t);
@@ -168,15 +265,13 @@ test('hosted inline editor syncs private notes and pending changes across a relo
   await page.getByLabel('Username').fill(staff.username);
   await page.getByLabel('Password').fill(staff.password);
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
-  const folderHeading = page.locator('.folder-heading');
+  const folderHeading = page.locator('.library-section.folders');
   await folderHeading.getByRole('heading', { name: 'Folders', exact: true }).waitFor();
   assert.equal(await folderHeading.getByRole('button', { name: 'New folder', exact: true }).isVisible(), true);
   assert.equal(await page.getByRole('region', { name: 'Documents' }).getByRole('button', { name: 'New folder', exact: true }).count(), 0);
-  assert.equal(await page.getByRole('region', { name: 'Saved views', exact: true }).count(), 0);
+  await page.getByRole('region', { name: 'Saved views', exact: true }).getByRole('button', { name: 'All notes' }).waitFor();
   await page.locator('.note-filters summary').click();
-  assert.deepEqual(await page.getByRole('combobox', { name: 'Saved view' }).locator('option').allTextContents(), [
-    'Choose a saved view'
-  ]);
+  await page.getByRole('button', { name: 'Pinned only' }).waitFor();
   await page.getByRole('button', { name: 'New note', exact: true }).click();
   await page.getByLabel('Title').fill('Hosted pilot');
   const editor = page.getByRole('textbox', { name: 'Visual Markdown editor' });
@@ -226,7 +321,8 @@ test('hosted inline editor syncs private notes and pending changes across a relo
   await account.getByRole('button', { name: 'Create account', exact: true }).click();
   await account.getByText('Account created.', { exact: true }).waitFor();
   await account.getByRole('button', { name: 'Close', exact: true }).click();
-  await page.getByRole('button', { name: 'Share', exact: true }).click();
+  await page.getByRole('button', { name: 'Details', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Record details' }).getByRole('button', { name: 'Share', exact: true }).click();
   const sharing = page.getByRole('dialog', { name: 'Share note', exact: true });
   await sharing.getByRole('checkbox', { name: 'Share with all' }).check();
   await sharing.getByRole('button', { name: 'Save sharing', exact: true }).click();
@@ -244,13 +340,137 @@ test('hosted inline editor syncs private notes and pending changes across a relo
   await collaborator.getByText('Written to vault', { exact: true }).waitFor();
   await editor.getByText(/Shared edit/).waitFor();
   await page.getByRole('button', { name: /^Data \d+$/ }).click();
-  await page.getByRole('button', { name: 'New note', exact: true }).click();
-  await page.getByRole('heading', { name: 'New note', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Close draft', exact: true }).click();
-  await page.getByRole('heading', { name: 'Data', exact: true }).waitFor();
-  await page.getByRole('button', { name: 'Add data', exact: true }).click();
+  await page.getByRole('button', { name: '+ New data entry', exact: true }).click();
   await page.getByRole('heading', { name: 'Add data', exact: true }).waitFor();
   assert.deepEqual(errors, []);
+});
+
+test('Google sign-in links vault users and issues one OAuth credential for API and MCP', { timeout: 45_000 }, async t => {
+  const email = 'owner@gmail.com';
+  const { publicKey, privateKey } = await generateKeyPair('RS256');
+  const keys = createLocalJWKSet({ keys: [await exportJWK(publicKey)] });
+  const codes = new Map();
+  const fetchToken = async (url, { body }) => {
+    assert.equal(url, 'https://oauth2.googleapis.com/token');
+    assert.equal(body.get('client_id'), 'google-test');
+    const code = body.get('code');
+    const values = codes.get(code);
+    codes.delete(code);
+    assert.ok(values);
+    assert.equal(body.get('redirect_uri'), values.callback);
+    assert.equal(createHash('sha256').update(body.get('code_verifier')).digest('base64url'), values.challenge);
+    const token = await new SignJWT({ email: values.email, email_verified: values.verified, nonce: values.nonce })
+      .setProtectedHeader({ alg: 'RS256' }).setIssuer('https://accounts.google.com').setAudience('google-test')
+      .setSubject(values.sub).setIssuedAt().setExpirationTime('5m').sign(privateKey);
+    return Response.json({ id_token: token });
+  };
+  const identities = new Map();
+  const upstream = createHttpServer((request, response) => {
+    const params = new URL(request.url, 'http://localhost').searchParams;
+    const identity = identities.get(request.headers.cookie?.split('=')[1]);
+    if (!identity) { response.writeHead(400).end('Missing fixture identity'); return; }
+    const code = randomUUID();
+    codes.set(code, { verified: true, ...identity, nonce: params.get('nonce'), challenge: params.get('code_challenge'),
+      callback: params.get('redirect_uri') });
+    const redirect = new URL(params.get('redirect_uri'));
+    redirect.search = new URLSearchParams({ state: params.get('state'), code });
+    response.writeHead(302, { Location: redirect.href }).end();
+  });
+  await new Promise(resolve => upstream.listen(0, '::1', resolve));
+  t.after(() => new Promise(resolve => upstream.close(resolve)));
+  const upstreamOrigin = 'http://localhost:' + upstream.address().port;
+  const server = await setup(t, { oauth: true, google: { email, keys, fetchToken, authorizationEndpoint: upstreamOrigin + '/authorize' },
+    bootstrap: { username: 'admin', password: 'admin' } });
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
+  const provider = (page, identity) => {
+    const value = randomUUID();
+    identities.set(value, identity);
+    return page.context().addCookies([{ url: upstreamOrigin, name: 'fixture', value, sameSite: 'Lax' }]);
+  };
+  const page = await browser.newPage();
+  await provider(page, { email, sub: 'owner-identity' });
+  await page.goto(server.origin + '/?app=vault');
+  const steps = [];
+  page.on('response', response => steps.push([new URL(response.url()).pathname, response.status()]));
+  await page.getByRole('button', { name: 'Sign in with Google' }).click();
+  await page.locator('.split-shell').waitFor({ timeout: 5000 }).catch(async error => {
+    throw new Error('Browser sign-in failed: ' + JSON.stringify(steps) + ' ' + (await page.locator('body').innerText()).slice(0, 300),
+      { cause: error });
+  });
+  assert.equal(new URL(page.url()).search, '?app=vault');
+  const session = await (await page.request.get(server.origin + '/api/session')).json();
+  assert.equal(session.user.username, 'admin');
+  assert.equal(session.user.admin, true);
+  assert.equal((await server.call('/api/login', { method: 'POST', body: { username: 'admin', password: 'admin' } })).status, 403);
+  await page.getByRole('button', { name: 'Account' }).click();
+  await page.getByLabel('Username').fill('reader');
+  await page.getByLabel('Google email').fill('reader@gmail.com');
+  await page.getByRole('button', { name: 'Create account' }).click();
+  await page.getByText('Account created.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  for (const rejected of [
+    { email: 'stranger@gmail.com', sub: 'unknown' },
+    { email, sub: 'different-subject' },
+    { email: 'reader@gmail.com', sub: 'unverified', verified: false }
+  ]) {
+    const fresh = await browser.newPage();
+    await provider(fresh, rejected);
+    await fresh.goto(server.origin);
+    await fresh.getByRole('button', { name: 'Sign in with Google' }).click();
+    await fresh.getByText(/Could not sign in/).waitFor();
+    assert.equal((await fresh.request.get(server.origin + '/api/session')).status(), 401);
+    await fresh.close();
+  }
+
+  const agentPage = await browser.newPage();
+  agentPage.setDefaultTimeout(7000);
+  const agentSteps = [];
+  agentPage.on('response', response => agentSteps.push([new URL(response.url()).pathname, response.status()]));
+  agentPage.on('console', message => { if (message.type() === 'error') agentSteps.push(message.text().slice(0, 180)); });
+  await provider(agentPage, { email: 'reader@gmail.com', sub: 'reader-identity' });
+  await agentPage.route(/^https:\/\/chatgpt\.com\/connector_platform_oauth_redirect/, route => route.fulfill({ body: 'Callback' }));
+  const verifier = 'a'.repeat(43);
+  const resource = server.origin + '/mcp';
+  const params = new URLSearchParams({ client_id: 'vault-test', response_type: 'code', redirect_uri: callback,
+    code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    scope: 'vault:use offline_access', resource, state: 'test-state', prompt: 'consent' });
+  const unauthorized = await fetch(resource, { method: 'POST' });
+  assert.equal(unauthorized.status, 401);
+  assert.match(unauthorized.headers.get('www-authenticate'), /resource_metadata/);
+  await agentPage.goto(server.origin + '/oauth/authorize?' + params);
+  await agentPage.getByRole('button', { name: 'Sign in with Google' }).click();
+  await agentPage.getByRole('button', { name: 'Continue with your vault account' }).click().catch(async error => {
+    throw new Error('Agent sign-in failed: ' + JSON.stringify(agentSteps) + ' ' +
+      (await agentPage.locator('body').innerText()).slice(0, 300), { cause: error });
+  });
+  await agentPage.getByRole('button', { name: 'Allow', exact: true }).click();
+  await agentPage.waitForURL(url => url.origin + url.pathname === callback);
+  const code = new URL(agentPage.url()).searchParams.get('code');
+  assert.ok(code);
+  const exchange = async args => {
+    const response = await fetch(server.origin + '/oauth/token', { method: 'POST', body: new URLSearchParams({
+      client_id: 'vault-test', client_secret: secret, resource, ...args }) });
+    const result = await response.json();
+    assert.equal(response.status, 200, result.error_description);
+    return result;
+  };
+  const initial = await exchange({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback });
+  assert.ok(initial.refresh_token);
+  const refreshed = await exchange({ grant_type: 'refresh_token', refresh_token: initial.refresh_token });
+  assert.notEqual(refreshed.access_token, initial.access_token);
+  const apiSession = await server.call('/api/session', { token: refreshed.access_token });
+  assert.equal(apiSession.status, 200);
+  assert.equal(apiSession.body.user.username, 'reader');
+  assert.equal(apiSession.body.user.admin, false);
+  const agent = new Client({ name: 'test', version: '1' });
+  await agent.connect(new StreamableHTTPClientTransport(new URL(resource),
+    { requestInit: { headers: { Authorization: 'Bearer ' + refreshed.access_token } } }));
+  t.after(() => agent.close());
+  const search = await agent.callTool({ name: 'search_notes', arguments: { query: 'forecast' } });
+  assert.deepEqual(search.structuredContent,
+    (await server.call('/api/search?query=forecast', { token: refreshed.access_token })).body);
 });
 
 test('MCP OAuth authorizes the signed-in account and binds access to MCP', { timeout: 45_000 }, async t => {

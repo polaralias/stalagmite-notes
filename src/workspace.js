@@ -9,7 +9,7 @@ export function mountWorkspace(container, adapter) {
     source: adapter.source,
     current: adapter.kind,
     navigation: [
-      { id: 'vault', label: 'Markdown workspace', href: '/?app=vault' },
+      { id: 'vault', label: 'Stalagmite', href: '/?app=vault' },
       { id: 'rke', label: 'RKE Reader', href: '/?app=rke' }
     ]
   });

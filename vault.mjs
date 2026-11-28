@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { lstat, mkdir, readFile, readdir, rmdir } from 'node:fs/promises';
 import { basename, extname, join, resolve, sep } from 'node:path';
-import { decodeChange, getAllChanges, getHeads, hasHeads, load, merge, save } from '@automerge/automerge';
+import { change, decodeChange, getAllChanges, getHeads, hasHeads, load, merge, save } from '@automerge/automerge';
 import { decodeHeads, encodeHeads } from '@automerge/automerge-repo';
 import { mergeMarkdownEdit } from './src/markdown-edit.js';
 import {
@@ -226,6 +226,9 @@ export async function openVault({ root, repo, beforeDetach, afterDetach, hostPat
         await repo.flush();
       }
     }
+    if (record.kind === 'knowledge' && observed.name !== record.file) {
+      await logFolderChange(handle, record.file, observed.name);
+    }
     const heads = handle.heads();
     const desired = encoded(handle.doc().content, record.id);
 
@@ -298,7 +301,20 @@ export async function openVault({ root, repo, beforeDetach, afterDetach, hostPat
     }
   }
 
+  async function logFolderChange(handle, previous, file) {
+    const folder = value => value.split('/').slice(0, -1).join('/');
+    const destination = folder(file);
+    if (folder(previous) === destination || handle.doc().lastFiledPath === file) return;
+    handle.update(document => change(document, { message: 'Folder moved to ' + (destination || 'Notes root') }, draft => {
+      draft.lastFiledPath = file;
+    }));
+    await repo.flush();
+  }
+
   async function updateFile(id, file) {
+    const record = state.records[id];
+    if (record.file === file) return;
+    await logFolderChange(await repo.find(record.url), record.file, file);
     const next = structuredClone(state);
     next.records[id].file = file;
     await persist(next);
@@ -473,7 +489,7 @@ export async function openVault({ root, repo, beforeDetach, afterDetach, hostPat
     return changes.slice(Math.max(0, changes.length - offset - limit), Math.max(0, changes.length - offset))
       .reverse().map(binary => {
         const change = decodeChange(binary);
-        return { revision: encodeHeads([change.hash]), time: change.time };
+        return { revision: encodeHeads([change.hash]), time: change.time, ...(change.message && { message: change.message }) };
       });
   }
 

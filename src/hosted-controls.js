@@ -9,7 +9,7 @@ async function encodeFile(file) {
   return btoa(binary);
 }
 
-export function mountHostedControls(container, { user, mcpEnabled, api, listFolders, current,
+export function mountHostedControls(container, { user, mcpEnabled, googleSignIn, api, listFolders, current,
   refresh, selectSource, selectFolder, selectDraftFolder, flush, signOut }) {
   const controls = document.createElement('div');
   controls.innerHTML = `
@@ -21,7 +21,8 @@ export function mountHostedControls(container, { user, mcpEnabled, api, listFold
       <form data-user-create hidden>
         <h3>Create account</h3>
         <label>Username<input name="username" maxlength="64" required></label>
-        <label>Initial password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>
+        ${googleSignIn ? '<label>Google email<input name="googleEmail" type="email" maxlength="254" required></label>' :
+          '<label>Initial password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>'}
         <label class="inline-field"><input name="admin" type="checkbox"> Administrator</label>
         <button>Create account</button>
       </form>
@@ -40,7 +41,7 @@ export function mountHostedControls(container, { user, mcpEnabled, api, listFold
       <header><h2 id="upload-title">Upload source</h2><button type="button" data-close>Close</button></header>
       <form>
         <label>Source file<input type="file" name="source" required></label>
-        <p role="status" data-status></p><button class="primary">Upload and extract</button>
+        <p role="status" data-status></p><button class="primary">${user ? 'Upload and extract' : 'Upload source'}</button>
       </form>
     </dialog>
     <dialog class="folio-dialog" data-folder-create aria-labelledby="folder-title">
@@ -80,76 +81,78 @@ export function mountHostedControls(container, { user, mcpEnabled, api, listFold
     });
   }
 
-  account.querySelector('[data-username]').textContent = user.username;
-  userForm.hidden = !user.admin;
-  find('[data-account]').addEventListener('click', () => account.showModal());
-  account.addEventListener('close', () => {
-    account.querySelector('[data-token-result]').hidden = true;
-    account.querySelector('[data-token-result] input').value = '';
-  });
-  account.querySelector('[data-token]').addEventListener('click', async event => {
-    const button = event.currentTarget;
-    button.disabled = true;
-    try {
-      const result = await api('/api/token', 'POST');
-      const output = account.querySelector('[data-token-result]');
-      output.hidden = false;
-      output.querySelector('input').value = result.token;
-      status(account).textContent = mcpEnabled ? 'This token works with the API and MCP clients that accept a bearer token.' :
-        'API token created.';
-    } catch (error) { status(account).textContent = error.message; }
-    finally { button.disabled = false; }
-  });
-  account.querySelector('[data-sign-out]').addEventListener('click', async () => {
-    try { if (await flush()) await signOut(); }
-    catch (error) { status(account).textContent = error.message; }
-  });
-  submit(userForm, account, async form => {
-    const input = Object.fromEntries(new FormData(form));
-    await api('/api/users', 'POST', { ...input, admin: Boolean(input.admin) });
-    form.reset();
-    status(account).textContent = 'Account created.';
-  });
+  if (user) {
+    account.querySelector('[data-username]').textContent = user.username;
+    userForm.hidden = !user.admin;
+    find('[data-account]').addEventListener('click', () => account.showModal());
+    account.addEventListener('close', () => {
+      account.querySelector('[data-token-result]').hidden = true;
+      account.querySelector('[data-token-result] input').value = '';
+    });
+    account.querySelector('[data-token]').addEventListener('click', async event => {
+      const button = event.currentTarget;
+      button.disabled = true;
+      try {
+        const result = await api('/api/token', 'POST');
+        const output = account.querySelector('[data-token-result]');
+        output.hidden = false;
+        output.querySelector('input').value = result.token;
+        status(account).textContent = mcpEnabled ? 'This token works with the API and MCP clients that accept a bearer token.' :
+          'API token created.';
+      } catch (error) { status(account).textContent = error.message; }
+      finally { button.disabled = false; }
+    });
+    account.querySelector('[data-sign-out]').addEventListener('click', async () => {
+      try { if (await flush()) await signOut(); }
+      catch (error) { status(account).textContent = error.message; }
+    });
+    submit(userForm, account, async form => {
+      const input = Object.fromEntries(new FormData(form));
+      await api('/api/users', 'POST', { ...input, admin: Boolean(input.admin) });
+      form.reset();
+      status(account).textContent = 'Account created.';
+    });
 
-  find('[data-share]').addEventListener('click', async () => {
-    if (!await flush()) return;
-    const record = current().record;
-    const form = share.querySelector('form');
-    status(share).textContent = 'Loading accounts…';
-    form.elements.everyone.checked = Boolean(record.sharedWithAll);
-    form.querySelector('fieldset').disabled = form.elements.everyone.checked;
-    form.querySelector('button[type=submit], button.primary').disabled = true;
-    const holder = share.querySelector('[data-recipients]');
-    holder.replaceChildren();
-    sharing = record.id;
-    share.showModal();
-    try {
-      const { users } = await api('/api/users', 'GET');
-      for (const member of users.filter(member => member.id !== user.id)) {
-        const label = document.createElement('label');
-        label.className = 'inline-field';
-        const check = document.createElement('input');
-        check.type = 'checkbox';
-        check.name = 'userIds';
-        check.value = member.id;
-        check.checked = record.sharedWith?.includes(member.id) ?? false;
-        label.append(check, member.username);
-        holder.append(label);
-      }
-      status(share).textContent = '';
-      form.querySelector('button.primary').disabled = false;
-    } catch (error) { status(share).textContent = error.message; }
-  });
-  const shareForm = share.querySelector('form');
-  shareForm.elements.everyone.addEventListener('change', () => {
-    shareForm.querySelector('fieldset').disabled = shareForm.elements.everyone.checked;
-  });
-  submit(shareForm, share, async form => {
-    const userIds = [...form.querySelectorAll('[name=userIds]:checked')].map(check => check.value);
-    await api('/api/records/' + sharing + '/share', 'PUT', { everyone: form.elements.everyone.checked, userIds });
-    await refresh();
-    share.close();
-  });
+    find('[data-share]').addEventListener('click', async () => {
+      if (!await flush()) return;
+      const record = current().record;
+      const form = share.querySelector('form');
+      status(share).textContent = 'Loading accounts…';
+      form.elements.everyone.checked = Boolean(record.sharedWithAll);
+      form.querySelector('fieldset').disabled = form.elements.everyone.checked;
+      form.querySelector('button[type=submit], button.primary').disabled = true;
+      const holder = share.querySelector('[data-recipients]');
+      holder.replaceChildren();
+      sharing = record.id;
+      share.showModal();
+      try {
+        const { users } = await api('/api/users', 'GET');
+        for (const member of users.filter(member => member.id !== user.id)) {
+          const label = document.createElement('label');
+          label.className = 'inline-field';
+          const check = document.createElement('input');
+          check.type = 'checkbox';
+          check.name = 'userIds';
+          check.value = member.id;
+          check.checked = record.sharedWith?.includes(member.id) ?? false;
+          label.append(check, member.username);
+          holder.append(label);
+        }
+        status(share).textContent = '';
+        form.querySelector('button.primary').disabled = false;
+      } catch (error) { status(share).textContent = error.message; }
+    });
+    const shareForm = share.querySelector('form');
+    shareForm.elements.everyone.addEventListener('change', () => {
+      shareForm.querySelector('fieldset').disabled = shareForm.elements.everyone.checked;
+    });
+    submit(shareForm, share, async form => {
+      const userIds = [...form.querySelectorAll('[name=userIds]:checked')].map(check => check.value);
+      await api('/api/records/' + sharing + '/share', 'PUT', { everyone: form.elements.everyone.checked, userIds });
+      await refresh();
+      share.close();
+    });
+  }
 
   find('[data-upload-source]').addEventListener('click', () => upload.showModal());
   uploadForm.elements.source.addEventListener('change', () => { uploadId = crypto.randomUUID(); });
@@ -169,7 +172,7 @@ export function mountHostedControls(container, { user, mcpEnabled, api, listFold
   function openFolder(fromDraft) {
     folderFromDraft = fromDraft;
     const parent = folder.querySelector('select');
-    parent.replaceChildren(...listFolders().map(path => new Option(path || 'Notes root', path)));
+    parent.replaceChildren(...listFolders().map(path => new Option(path ? path.replaceAll('/', ' / ') : 'Library root', path)));
     parent.value = (fromDraft ? current().draftFolder : current().folder) ?? '';
     if (parent.selectedIndex < 0) parent.value = '';
     status(folder).textContent = '';
@@ -179,7 +182,9 @@ export function mountHostedControls(container, { user, mcpEnabled, api, listFold
   find('[data-draft-folder]').addEventListener('click', () => openFolder(true));
   submit(folder.querySelector('form'), folder, async form => {
     const fromDraft = folderFromDraft;
-    const value = [form.elements.parent.value, form.elements.name.value.trim()].filter(Boolean).join('/');
+    const name = form.elements.name.value.trim();
+    if (!name || /[\\/]/.test(name)) throw new Error('Enter a folder name without slashes.');
+    const value = [form.elements.parent.value, name].filter(Boolean).join('/');
     await api('/api/folders', 'POST', { folder: value });
     if (fromDraft) await selectDraftFolder(value);
     else await selectFolder(value);

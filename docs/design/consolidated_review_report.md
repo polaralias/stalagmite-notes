@@ -11,7 +11,7 @@ Keep Automerge Repo and stock Pushwork as the preferred combination. Build the w
 ## Decisions after review
 
 - **Sync Raw originals.** People need the original file alongside the note so they can check an agent's summary without a connection. Replace the review's optional-cache assumption in A3 and A5 with Raw byte sync. Use authenticated, retryable file transfer alongside the Markdown CRDT. Track whether each original is available locally, pending or unavailable. The acceptance test opens a synced original after an offline restart and verifies its byte integrity. Device storage limits and the binary transport still need to be specified.
-- **Share the workspace UI with RKE.** Replace the review's standalone workspace direction in A6 with a UI package used by both apps. The baseline is RKE commit `55a4111` on `feat/integrated-tasks-visualisation`, which contains the later mobile and desktop prototypes, the contrast study and their build sources. Extract the common components and add a reusable Markdown editor on top. Each app supplies its own data and save behavior. Verify reuse by rendering the shared Reader in both apps and testing an edit through both save paths. [Desktop prototype](../../../rke/docs/prototypes/09-desktop-workspace.html) · [Mobile prototype](../../../rke/docs/prototypes/08-mobile-workspace.html)
+- **Share the workspace UI with RKE.** Replace the review's standalone workspace direction in A6 with a UI package used by both apps. The baseline is RKE commit `55a4111` on `feat/integrated-tasks-visualisation`, which contains the later mobile and desktop prototypes, the contrast study and their build sources. Extract the common components and add a reusable Markdown editor on top. Each app supplies its own data and save behavior. Verify reuse by rendering the shared Reader in both apps and testing an edit through both save paths. Desktop prototype (`docs/prototypes/09-desktop-workspace.html` in RKE) · Mobile prototype (`docs/prototypes/08-mobile-workspace.html` in RKE)
 
 The findings below record the original review. Carry these decisions into the feature-spec pass.
 
@@ -25,7 +25,7 @@ The findings below record the original review. Carry these decisions into the fe
 | 8 · Intermediate zoom-out | [Report](intermediate_zoom_out_report.md) |
 | 9 · Implementation readiness | No detailed implementation plan exists in the target. The brief includes staging notes. |
 
-Stages 5, 7 and 8 used six approved source snapshots. The reviewers also drew on the [revision 07 prototype](../../../rke/docs/prototypes/07-workspace-contrast.html) and inspected the earlier UI work in local commit `2426ae1`. Revision 07 is in the working tree. The review left the code, prototype and concept brief as it found them.
+Stages 5, 7 and 8 used six approved source snapshots. The reviewers also drew on the revision 07 prototype (`docs/prototypes/07-workspace-contrast.html` in RKE) and inspected the earlier UI work in local commit `2426ae1`. Revision 07 is in the working tree. The review left the code, prototype and concept brief as it found them.
 
 ## Reuse decisions to carry into the feature spec
 
@@ -36,7 +36,7 @@ Stages 5, 7 and 8 used six approved source snapshots. The reviewers also drew on
 | [Reams](https://next.tangled.org/hyl.st/reams/blob/main/CHANGELOG.md) | Reuse its interoperability and Markdown-fidelity test ideas. Verify the specific backend and document shape it tested. |
 | [SilverBullet collaboration](https://docs.silverbullet.md/Collaboration) and [keyboard bar](https://docs.silverbullet.md/API/keyboardBar) | Borrow the visible recovery of overlapping edits and contextual phone actions. The collaboration model is a comparative baseline. |
 | [md-crdt](https://github.com/Latent-Infinity/md-crdt) | Borrow its fidelity cases for source preservation, frontmatter and structure. Reconsider the engine if measured failures require structured merge. |
-| [RKE revision 07](../../../rke/docs/prototypes/07-workspace-contrast.html) | Borrow the Reader's content hierarchy, search and navigation, clear selection, focused reading and easy access to source evidence. Adapt the interactions to a phone and keep the toolbar close to the on-screen keyboard. |
+| RKE revision 07 (`docs/prototypes/07-workspace-contrast.html` in RKE) | Borrow the Reader's content hierarchy, search and navigation, clear selection, focused reading and easy access to source evidence. Adapt the interactions to a phone and keep the toolbar close to the on-screen keyboard. |
 
 ## Findings and next actions
 

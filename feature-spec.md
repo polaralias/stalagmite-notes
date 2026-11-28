@@ -23,9 +23,9 @@ The spike uses synthetic files and a loopback-only relay. Production relay and R
 
 ## Decision after the spike
 
-Automerge remains the merge engine. Both branches must enter its history before it can reconcile them. Stock Pushwork lost a late direct file write in the forced race and reassigned the document URL on a filesystem rename. The product still requires direct file access. [Stock experiment](README.md#what-the-stock-experiment-established)
+Automerge remains the merge engine. Both branches must enter its history before it can reconcile them. Stock Pushwork lost a late direct file write in the forced race and reassigned the document URL on a filesystem rename. The product still requires direct file access. [Stock experiment](docs/development.md#what-the-stock-experiment-established)
 
-The first slice journals the publication, displaces the exact file under its current path, and creates the destination only if it is still absent. The displaced bytes remain retrievable if they differ from those seen during scanning. Disk imports use line-anchored edits against the last projected Automerge revision. A persisted record ID marker ties filesystem renames to the same workspace link and document. [First-slice behavior and remaining limits](README.md#first-slice-behavior)
+The first slice journals the publication, displaces the exact file under its current path, and creates the destination only if it is still absent. The displaced bytes remain retrievable if they differ from those seen during scanning. Disk imports use line-anchored edits against the last projected Automerge revision. A persisted record ID marker ties filesystem renames to the same workspace link and document. [First-slice behavior](docs/development.md#first-slice-behavior)
 
 ## Shared UI boundary
 

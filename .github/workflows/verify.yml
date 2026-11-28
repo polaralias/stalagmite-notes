@@ -1,0 +1,71 @@
+name: Verify Stalagmite
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: release-gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify repository version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(<VERSION)"
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          fi
+
+      - name: Scan Git history for secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$(mktemp -d)"
+          archive="$tools/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz \
+            --output "$archive"
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$tools" gitleaks
+          "$tools/gitleaks" git --redact --no-banner .
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Check Chrome for browser tests
+        run: google-chrome --version
+      - run: npm test
+      - run: npm audit --omit=dev --audit-level=high
+
+      - name: Build production image
+        run: docker build --tag stalagmite-notes:ci .
+      - name: Check hosted container starts
+        shell: bash
+        run: |
+          set -euo pipefail
+          container="$(docker run --detach --network none stalagmite-notes:ci)"
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          for attempt in {1..30}; do
+            status="$(docker inspect --format '{{.State.Status}}/{{.State.Health.Status}}' "$container")"
+            case "$status" in
+              running/healthy) exit 0 ;;
+              running/starting) sleep 2 ;;
+              *) break ;;
+            esac
+          done
+          docker logs "$container"
+          exit 1

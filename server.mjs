@@ -12,6 +12,7 @@ import { openVault } from './vault.mjs';
 import { hostedHttp } from './hosted-http.mjs';
 import { startIntake } from './intake.mjs';
 import { z } from 'zod';
+import { workspaceApi } from './workspace-api.mjs';
 
 const dist = fileURLToPath(new URL('./dist/', import.meta.url));
 const assetName = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
@@ -43,7 +44,7 @@ const captureInput = z.object({
   sourceId: z.uuid().optional()
 });
 
-async function writeRecord(request, response, action, status = 200) {
+async function writeRecord(request, response, action, status = 200, maxSize = 400 * 1024) {
   if (!/^application\/json(?:;|$)/i.test(request.headers['content-type'] ?? '')) {
     response.writeHead(415);
     return response.end();
@@ -52,7 +53,7 @@ async function writeRecord(request, response, action, status = 200) {
   const parts = [];
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > 400 * 1024) {
+    if (size > maxSize) {
       response.writeHead(413, { Connection: 'close' });
       return response.end();
     }
@@ -82,7 +83,7 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
   const vault = workspaceRoot ? await openVault({ ...bridgeOptions, root: workspaceRoot, repo,
     ...(hosted && { defaultOwner: hosted.accounts.bootstrapId, hostPaths: hosted.paths }) }) : undefined;
   const hostedRequest = hosted && hostedHttp({ vault, accounts: hosted.accounts, origin: publicOrigin.origin,
-    mcpEnabled: hosted.mcpEnabled, intake: Boolean(hosted.extractor), oauth: hosted.oauth });
+    mcpEnabled: hosted.mcpEnabled, intake: Boolean(hosted.extractor), oauth: hosted.oauth, google: hosted.google });
   const rawPath = '/originals/fixture.png';
   const rawDigest = rawFile && createHash('sha256').update(await readFile(rawFile)).digest('hex');
   const staticFiles = new Map([['/', 'index.html'], ['/sw.js', 'sw.js'], ['/manifest.webmanifest', 'manifest.webmanifest']]);
@@ -120,6 +121,9 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
       if (hostedRequest && await hostedRequest(request, response, url, scanError)) return;
       if (!hosted) {
       if (vault && pathname === '/mcp') return await serveMcp(request, response, { vault, token });
+      if (vault && pathname === '/api/search' && request.method === 'GET') {
+        return json(response, await workspaceApi(vault).search(Object.fromEntries(url.searchParams)));
+      }
       if (vault && pathname === '/capture' && request.method === 'POST' && request.headers.origin === origin) {
         return await writeRecord(request, response, data => {
           const { kind, sourceId, ...write } = captureInput.parse(data);
@@ -136,6 +140,14 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
       }
       if (vault && pathname === '/restore-file' && request.method === 'POST' && request.headers.origin === origin) {
         return await writeRecord(request, response, data => vault.restoreFile(z.object({ id: z.uuid() }).parse(data).id));
+      }
+      if (vault && pathname === '/api/folders' && ['POST', 'DELETE'].includes(request.method) && request.headers.origin === origin) {
+        const api = workspaceApi(vault);
+        return await writeRecord(request, response, data => request.method === 'POST' ?
+          api.createFolder(data.folder) : api.deleteFolder(data.folder));
+      }
+      if (vault && pathname === '/api/sources' && request.method === 'POST' && request.headers.origin === origin) {
+        return await writeRecord(request, response, data => workspaceApi(vault).upload(data), 201, 48 * 1024 * 1024);
       }
       if (vault && pathname === '/workspace.json') {
         const id = new URL(request.url, origin).searchParams.get('id');

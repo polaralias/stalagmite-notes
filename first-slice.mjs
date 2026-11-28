@@ -29,12 +29,13 @@ async function seedDemo() {
   });
   const note = await server.vault.deposit('knowledge', {
     requestId: 'sample-note', title: 'Garden studio plan', folder: 'Projects/Garden studio',
-    markdown: 'A small, insulated workspace at the back of the garden. Leave room for a workbench, a wall of shelves and a clear path from the gate.\n\n## Decisions to make\n\n- [x] Measure the available footprint\n- [ ] Confirm delivery access with the supplier\n- [ ] Compare the insulated floor options\n\n## Supplier quote\n\nThe current estimate is **£1,565 including delivery**. Check the original for the lead time before booking the groundwork.\n',
+    markdown: '---\nproject: Garden studio\nstatus: Planning\npriority: High\ntags: [build, budget]\n---\n\n' +
+      'A small, insulated workspace at the back of the garden. Leave room for a workbench, a wall of shelves and a clear path from the gate.\n\n## Decisions to make\n\n- [x] Measure the available footprint\n- [ ] Confirm delivery access with the supplier\n- [ ] Compare the insulated floor options\n\n## Supplier quote\n\nThe current estimate is **£1,565 including delivery**. Check the original for the lead time before booking the groundwork.\n',
     sourceIds: [raw.id, input.id]
   });
   const samples = [
     ['Materials and sizes', 'Projects/Garden studio', 'The bench needs 1.8 metres of clear wall. Check the depth of the shelving against the door swing.'],
-    ['Supplier questions', 'Projects/Garden studio', 'Ask whether the quoted frame includes the fixings. Confirm if the delivery driver can reach the side gate.'],
+    ['Supplier questions', 'Projects/Garden studio', '---\nstatus: Awaiting reply\ntags: [build, supplier]\n---\n\nAsk whether the quoted frame includes the fixings. Confirm if the delivery driver can reach the side gate.'],
     ['Hallway paint', 'Projects/Home', 'Test both samples on the north wall and check the colour again in the evening.'],
     ['Weekly planning', 'Journal', 'Order the timber once the measurements are signed off. Leave Friday clear for the delivery call.'],
     ['House measurements', 'Reference', 'Keep a drawing of each opening with the finished dimensions and the date it was measured.']
@@ -47,7 +48,7 @@ async function seedDemo() {
 
 try {
   const path = values.vault ? '/' : await seedDemo();
-  console.log('Markdown workspace:', server.origin + path);
+  console.log('Stalagmite:', server.origin + path);
   console.log('MCP endpoint:', server.origin + '/mcp');
   console.log('Local MCP bearer token file:', tokenFile);
   console.log(values.vault ? 'Vault directory:' : 'Disposable workspace:', root);

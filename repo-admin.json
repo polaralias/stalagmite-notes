@@ -1,0 +1,18 @@
+{
+  "repoType": "application",
+  "license": "Apache-2.0",
+  "summary": "A self-hosted Markdown notebook that turns source files into searchable notes.",
+  "descriptionWip": true,
+  "enforcePrs": true,
+  "releaseProfile": "generic",
+  "versionSource": "VERSION",
+  "releaseWorkflow": ".github/workflows/publish-release.yml",
+  "codeOwners": [
+    "@polaralias"
+  ],
+  "rulesetName": "Protect default branch",
+  "requiredApprovals": 1,
+  "requireCodeOwnerReview": true,
+  "requireReviewThreadResolution": true,
+  "organizationAdminBypass": false
+}

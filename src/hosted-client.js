@@ -1,5 +1,7 @@
 import { encodeHeads, parseAutomergeUrl } from '@automerge/automerge-repo';
 import { getHeads, load, merge, save } from '@automerge/automerge';
+import { installSplitTheme } from './split-theme.js';
+import './split-signin.css';
 
 const accountKey = 'workspace-current-account';
 export const lastAccount = () => localStorage.getItem(accountKey) ?? '';
@@ -108,24 +110,71 @@ export function hostedRepo(repo, user, initial, request = (url, options) => acco
   };
 }
 
-export function renderSignIn(element) {
-  element.innerHTML = `<main class="signin"><h1>Sign in</h1><form>
-    <label>Username<input name="username" autocomplete="username" required></label>
-    <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
-    <button>Sign in</button><p role="status"></p>
-    </form></main>`;
+export function renderSignIn(element, { passwordChangeRequired = false, googleSignIn = false } = {}) {
+  document.title = 'Stalagmite · ' + (passwordChangeRequired ? 'Set a password' : 'Sign in');
+  element.classList.add('split-auth');
+  element.innerHTML = `
+    <header class="bar">
+      <strong>Stalagmite</strong><span class="local-label">Vault workspace</span>
+      <label class="theme">Theme
+        <select id="theme" aria-label="Theme">
+          <option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option>
+        </select>
+      </label>
+    </header>
+    <main>
+      <section aria-labelledby="signin-title">
+        <h1 id="signin-title">${passwordChangeRequired ? 'Set a new password' : 'Sign in'}</h1>
+        ${passwordChangeRequired ? '<p class="auth-help">Replace the default password to unlock your vault.</p>' : ''}
+        ${googleSignIn ? '<form method="post"><button class="b auth-submit">Sign in with Google</button></form>' : `<form>
+          ${passwordChangeRequired ?
+            '<label>New password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" aria-describedby="password-help" required></label>' +
+            '<p class="auth-help" id="password-help">Use at least 12 characters.</p>' +
+            '<label>Confirm new password<input name="confirmation" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>' :
+            '<label>Username<input name="username" autocomplete="username" maxlength="64" required></label>' +
+            '<label>Password<input name="password" type="password" autocomplete="current-password" maxlength="256" required></label>'}
+          <p class="auth-status" role="status"></p>
+          <button class="b auth-submit">${passwordChangeRequired ? 'Save password' : 'Sign in'}</button>
+        </form>`}
+        ${passwordChangeRequired ? '<button type="button" class="b auth-back">Back to sign in</button>' : ''}
+      </section>
+    </main>`;
+  installSplitTheme(element.querySelector('#theme'));
   const form = element.querySelector('form');
+  if (googleSignIn) {
+    form.action = '/auth/google/start?' + new URLSearchParams({ return: location.pathname + location.search });
+    return;
+  }
+  const status = form.querySelector('[role=status]');
+  const request = (path, body) => fetch(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body) });
+  element.querySelector('.auth-back')?.addEventListener('click', async event => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const response = await request('/api/logout');
+      if (!response.ok && response.status !== 401) throw new Error('Could not sign out. Try again.');
+      setAccount();
+      location.reload();
+    } catch (error) { status.textContent = error.message; button.disabled = false; }
+  });
   form.addEventListener('submit', async event => {
     event.preventDefault();
     const button = form.querySelector('button');
-    const status = form.querySelector('[role=status]');
+    const { username, password, confirmation } = Object.fromEntries(new FormData(form));
+    if (passwordChangeRequired && password !== confirmation) {
+      status.textContent = 'The passwords do not match.';
+      form.elements.confirmation.focus();
+      return;
+    }
+    status.textContent = '';
     button.disabled = true;
     try {
-      const response = await fetch('/api/login', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(Object.fromEntries(new FormData(form))) });
+      const response = passwordChangeRequired ? await request('/api/password', { password }) :
+        await request('/api/login', { username, password });
       const result = await response.json();
       if (!response.ok) throw new Error(result.error);
-      setAccount(result);
+      setAccount(result.mustChangePassword ? undefined : result);
       location.reload();
     } catch (error) {
       status.textContent = error.message;

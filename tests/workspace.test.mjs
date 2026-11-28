@@ -47,10 +47,9 @@ async function waitStatus(page, selector, expected) {
 }
 
 async function typeAtStart(page, value) {
-  const body = page.locator(editor);
-  await body.focus();
-  await page.keyboard.press('Control+Home');
-  await page.keyboard.insertText(value);
+  await page.locator(editor).evaluate((node, text) => {
+    node.editor.commands.insertContentAt(1, { type: 'text', text });
+  }, value);
 }
 
 async function assertOfflineShell(page) {

@@ -1,5 +1,5 @@
 {
-  "name": "markdown-workspace-spike",
+  "name": "stalagmite-notes",
   "private": true,
   "type": "module",
   "scripts": {
@@ -28,14 +28,17 @@
     "@tiptap/pm": "3.35.0",
     "@tiptap/starter-kit": "3.35.0",
     "diff": "8.0.4",
+    "jose": "6.2.18",
     "marked": "17.0.6",
     "oidc-provider": "9.15.1",
-    "playwright": "1.65.1",
-    "pushwork": "2.2.3",
     "turndown": "7.2.5",
-    "vite": "8.3.8",
     "ws": "8.23.0",
     "yaml": "2.9.1",
     "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "playwright": "1.65.1",
+    "pushwork": "2.2.3",
+    "vite": "8.3.8"
   }
 }

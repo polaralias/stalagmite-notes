@@ -10,6 +10,11 @@ import { mountNoteFilters } from './note-filters.js';
 import { accountFetch, accountKeyFor, setAccount } from './hosted-client.js';
 import { mountHostedControls } from './hosted-controls.js';
 import './library.css';
+import { mountLibraryPrototypes } from './library-prototypes.js';
+import { mountSplitLibrary } from './split-library.js';
+import { pinIcon } from './split-icons.js';
+import { editNoteFrontmatter, readNoteIdentity } from './split-note-frontmatter.js';
+import { rankSearch, searchDocument } from './bm25.js';
 
 const newDraftKey = 'workspace-new-note';
 const themeKey = 'workspace-theme';
@@ -48,9 +53,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   const user = settings.user;
   const request = (path, options) => accountFetch(user, path, options);
   const draftKeyFor = key => accountKeyFor(key, user);
-  const phone = matchMedia('(max-width: 700px)');
+  const phone = matchMedia(route.get('prototype') || route.get('layout') === 'original' ? '(max-width: 700px)' : '(max-width: 820px)');
   function setPresentation() {
-    document.documentElement.dataset.workspaceUi = phone.matches ? 'phone' : 'desktop';
+    document.documentElement.dataset.workspaceUi = container.querySelector('.split-shell') ? 'split' : container.querySelector('[data-prototype]')
+      ? 'prototype' : phone.matches ? 'phone' : 'desktop';
   }
   function setTheme(theme) {
     const selected = themes.includes(theme) ? theme : 'studio';
@@ -132,6 +138,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
               <button type="button" data-move hidden>Move</button>
               <button type="button" data-restore-file hidden>Restore file</button>
               <button type="button" data-file-input hidden>File as note</button>
+              <button type="button" class="primary" data-edit-note hidden>Edit</button>
               <button type="button" class="quiet" data-mode aria-pressed="false" hidden>Markdown</button>
               <button type="button" class="primary" data-create hidden>Create note</button>
             </div>
@@ -158,6 +165,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
               <summary>On this page</summary>
               <div data-phone-outline-items></div>
             </details>
+            <a class="note-source-jump" href="#note-sources" hidden>Sources</a>
             </div>
             <div class="editor-toolbar" role="toolbar" aria-label="Markdown formatting" hidden>
               <button type="button" class="icon-button" data-format="bold" aria-label="Bold" title="Bold"><i class="ph ph-text-b" aria-hidden="true"></i></button>
@@ -238,14 +246,30 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       <a class="quiet recovery-download" data-recovery-download download="recovered-note.md" hidden>Download recovered Markdown</a>
     </dialog>`;
   const find = selector => container.querySelector(selector);
+  const prototype = mountLibraryPrototypes(container, route.get('prototype'));
+  const split = !prototype && route.get('layout') !== 'original' ? mountSplitLibrary(container, { hosted: Boolean(user) }) : null;
+  if (prototype || split) {
+    document.body.classList.remove(...themes);
+    find('.folio-reader').classList.remove(theme + '-main', 'studio-main');
+    setPresentation();
+  }
   const filtersPanel = find('[data-note-filters]');
   const noteFilters = mountNoteFilters(filtersPanel, () => {
     renderList();
     renderSavedViewLinks();
   }, user && { views: settings.views ?? [], write: async (method, body) =>
-    (await api('/api/views', method, body)).views });
+    (await api('/api/views', method, body)).views }, {
+    split: Boolean(split),
+    folderContext: split ? () => selectedView.startsWith('folder:') ? selectedView.slice(7) : '' : undefined,
+    clearFolder: split ? () => {
+      if (!selectedView.startsWith('folder:')) return;
+      selectedView = 'all';
+      renderNavigation();
+    } : undefined
+  });
   const app = find('.folio');
   const filter = find('input[type=search]');
+  filter.maxLength = 240;
   const status = find('[data-save-status]');
   const source = find('[data-markdown]');
   const editorElement = find('[data-editor]');
@@ -256,12 +280,25 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   const titleInput = captureFields.querySelector('[name=title]');
   const kindInput = captureFields.querySelector('[name=kind]');
   const folderInput = captureFields.querySelector('[name=folder]');
-  const themeInput = find('[data-theme]');
-  themeInput.value = theme;
-  setTheme(theme);
-  themeInput.addEventListener('change', () => localStorage.setItem(themeKey, setTheme(themeInput.value)));
+  const draftDetails = split && labelNode('details', 'split-draft-details');
+  if (draftDetails) {
+    draftDetails.innerHTML = '<summary class="b">Note details</summary><div>' +
+      '<label>Description<textarea name="description" rows="2"></textarea></label>' +
+      '<label>Priority<select name="priority" aria-label="Priority"><option value="">None</option>' +
+      priorities.map((value, index) => '<option value="' + value + '">P' + (index + 1) + '</option>').join('') +
+      '</select></label><label>Tags<input name="tags" placeholder="Comma-separated tags"></label>' +
+      '<label class="draft-pin"><input name="pinned" type="checkbox"> Pin note</label></div>';
+    captureFields.append(draftDetails);
+  }
+  if (!split && !prototype) {
+    const themeInput = find('[data-theme]');
+    themeInput.value = theme;
+    themeInput.addEventListener('change', () => localStorage.setItem(themeKey, setTheme(themeInput.value)));
+  }
   const createButton = find('[data-create]');
-  const mode = find('[data-mode]');
+  const mode = find('button[data-mode]:not([data-split-markdown]):not([data-split-visual])');
+  const editNote = find('[data-edit-note]');
+  const sourceJump = find('.note-source-jump');
   const closeDraftButton = find('[data-close-draft]');
   const focusButton = find('[data-focus]');
   const all = () => settings.records ?? [];
@@ -282,10 +319,50 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   let draftError = false;
   let creating;
   let sourceMode = false;
+  const splitRanges = { input: null, raw: null };
+  const closedFolders = new Set();
+  let editing = false;
   let savedOnDevice = false;
   const images = new Set();
   let recoveryUrl;
   let recoveryRequest = 0;
+  const recordTitle = record => (split && properties.get(record.id)?.title) || record.title;
+  const fieldsFromMarkdown = markdown => split ? { ...noteProperties(markdown), ...readNoteIdentity(markdown) } : noteProperties(markdown);
+  const splitName = split && find('#ti');
+  const splitParts = split && labelNode('div', 'split-details');
+  if (split) find('#mr').prepend(splitParts);
+  const inlineProperties = split && labelNode('div', 'split-property-fields');
+  const fieldLabels = new Map([...propertyFields.map(([name, label]) => [name, label]),
+    ['title', 'Name'], ['description', 'Description'], ['pinned', 'Pin']]);
+  let propertyWrites = Promise.resolve();
+  if (split) {
+    const fields = propertyFields.filter(([key]) => key !== 'priority' && key !== 'tags');
+    inlineProperties.innerHTML = '<label><span>Description</span><textarea name="description" rows="2"></textarea></label>' +
+      fields.map(([key, label, type]) => '<label><span>' + label + '</span><input name="' + key + '" type="' + type +
+        '" ' + (type === 'number' ? 'step="any"' : 'maxlength="100"') + '></label>').join('') +
+      '<p data-inline-property-status role="status"></p>';
+    find('#mr').after(inlineProperties);
+    inlineProperties.addEventListener('change', event => {
+      const field = event.target;
+      applySplitFields({ [field.name]: field.value });
+    });
+    inlineProperties.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && event.target.matches('input')) { event.preventDefault(); event.target.blur(); }
+    });
+  }
+  const kindName = record => ({ knowledge: 'Note', input: 'Data entry', raw: 'Source' }[record.kind]);
+  const displayLocation = record => {
+    const path = record.folder?.replaceAll('/', ' / ');
+    return split ? (record.kind === 'knowledge' ? path ?? '' : kindName(record)) : path || labels[record.kind];
+  };
+  const weekStart = stamp => {
+    const date = new Date(stamp);
+    date.setUTCHours(0, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - (date.getUTCDay() + 6) % 7);
+    return date.toISOString().slice(0, 10);
+  };
+  const inRange = (record, range) => !range ||
+    (record.createdAt?.startsWith(range.month ?? range.year) && (!range.week || weekStart(record.createdAt) === range.week));
 
   find('[data-close-recovery]').addEventListener('click', () => recoveryDialog.close());
   recoveryDialog.addEventListener('close', () => {
@@ -294,7 +371,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     recoveryUrl = undefined;
   });
 
-  function setStatus(text) { status.textContent = text; }
+  function setStatus(text) {
+    status.textContent = text;
+    if (split) find('[data-split-opening]').textContent = find('[data-note-panel]').hidden ? text : '';
+  }
   function connectionLabel() {
     const projected = settings.note?.id === selected?.id && settings.projectedHeads;
     if (settings.scanError) return settings.scanError;
@@ -318,6 +398,165 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     return sourceMode && base?.markdown.includes('\r\n') ? markdown.replace(/\r?\n/g, '\r\n') : markdown;
   }
 
+  function updateSplitWordCount(markdown = '') {
+    const body = markdown.replace(/^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, '');
+    const count = body.match(/[\p{L}\p{N}]+(?:['’-][\p{L}\p{N}]+)*/gu)?.length ?? 0;
+    find('#wc').textContent = count + (count === 1 ? ' word' : ' words');
+  }
+
+  function renderSplitDetails() {
+    const markdown = handle ? currentMarkdown() : source.value;
+    const fields = fieldsFromMarkdown(markdown);
+    const canEdit = Boolean(handle && selected?.kind === 'knowledge' && selected.editable !== false && !creating);
+    const title = selected?.kind === 'knowledge' && fields.title ? fields.title : selected && recordTitle(selected);
+    if (title && !creating) find('[data-title]').textContent = title;
+    if (document.activeElement !== splitName) splitName.value = title ?? '';
+    splitName.readOnly = !canEdit;
+    splitParts.replaceChildren();
+    const summary = find('#metadata-summary');
+    summary.textContent = '';
+    updateSplitWordCount(markdown);
+    const isNote = selected?.kind === 'knowledge';
+    inlineProperties.hidden = !isNote;
+    find('[data-split-properties-heading]').hidden = !isNote;
+    for (const field of inlineProperties.querySelectorAll('input, textarea')) {
+      field.disabled = !canEdit;
+      if (field !== document.activeElement) field.value = fields[field.name] ?? '';
+    }
+    if (selected?.kind !== 'knowledge') {
+      const date = formatDate(selected?.createdAt);
+      summary.textContent = date;
+      if (date) splitParts.append(labelNode('span', 'lb', date));
+      const record = selected;
+      if (record?.kind === 'raw' && record.editable !== false && !all().some(item => item.kind === 'input' && item.links.includes(record.id))) {
+        const stage = labelNode('button', 'b chip', 'Stage as Data');
+        stage.type = 'button';
+        stage.dataset.stageSource = '';
+        stage.addEventListener('click', async () => {
+          stage.disabled = true;
+          try {
+            let markdown = '';
+            if (/\.(md|txt|csv|json|log)$/i.test(record.title)) {
+              const original = rawAdapter(record);
+              await original.sync();
+              markdown = await (await original.read())?.text() ?? '';
+            }
+            if (selected?.id === record.id) await openCapture(false, 'input', { record, markdown });
+          } catch (error) { setStatus(error.message); }
+          finally { stage.disabled = false; }
+        });
+        splitParts.append(stage);
+      }
+      find('#metadata').hidden = selected?.kind === 'raw' && !date;
+      return;
+    }
+    const group = (label, className = '') => {
+      const node = labelNode('div', 'property ' + className);
+      node.append(labelNode('span', 'lb', label));
+      splitParts.append(node);
+      return node;
+    };
+    const chip = (label, pressed, action) => {
+      const button = labelNode('button', 'b chip', label);
+      button.type = 'button';
+      button.disabled = !canEdit;
+      button.setAttribute('aria-pressed', String(pressed));
+      button.addEventListener('click', action);
+      return button;
+    };
+    const priority = group('Priority');
+    for (const [index, value] of ['', ...priorities].entries()) {
+      priority.append(chip(index ? 'P' + index : 'None', value === (fields.priority || ''),
+        () => applySplitFields({ priority: value })));
+    }
+    const folder = group('Folder');
+    const picker = document.createElement('select');
+    picker.id = 'fo';
+    picker.setAttribute('aria-label', 'Current folder');
+    fillFolders(picker, selected.folder ?? '');
+    picker.disabled = !canEdit || Boolean(selected.fileStatus);
+    picker.addEventListener('change', async () => {
+      const destination = picker.value;
+      picker.disabled = true;
+      try {
+        if (!await saveBeforeNavigation()) return;
+        await moveNote(destination);
+      } catch (error) { setStatus(error.message); }
+      finally { if (picker.isConnected) renderSplitDetails(); }
+    });
+    folder.append(picker);
+    const pin = chip(fields.pinned ? 'Pinned' : 'Pin', Boolean(fields.pinned),
+      () => applySplitFields(current => ({ pinned: !current.pinned })));
+    pin.insertAdjacentHTML('afterbegin', pinIcon(fields.pinned));
+    group('Pin').append(pin);
+    const tags = group('Tags', 'tags');
+    for (const tag of fields.tags ?? []) {
+      const remove = chip('#' + tag + (canEdit ? ' ×' : ''), true, () =>
+        applySplitFields(current => ({ tags: (current.tags ?? []).filter(value => value !== tag).join(', ') })));
+      if (canEdit) remove.setAttribute('aria-label', 'Remove tag ' + tag);
+      tags.append(remove);
+    }
+    if (canEdit) {
+      const form = document.createElement('form');
+      form.innerHTML = '<input id="tg" aria-label="Add tag" placeholder="Add a tag"><button class="b chip">Add</button>';
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        const tag = form.querySelector('input').value.trim().toLowerCase().replace(/^#/, '').replace(/[\s,]+/g, '-');
+        if (tag) applySplitFields(current => ({ tags: [...new Set([...(current.tags ?? []), tag])].join(', ') }));
+        find('#tg')?.focus();
+      });
+      tags.append(form);
+    }
+    summary.textContent = [fields.priority ? 'P' + (priorities.indexOf(fields.priority) + 1) : 'No priority',
+      fields.pinned ? 'Pinned' : '', fields.tags?.length ? fields.tags.length + (fields.tags.length === 1 ? ' tag' : ' tags') : '']
+      .filter(Boolean).join(' · ');
+  }
+
+  function applySplitFields(fields) {
+    const target = handle;
+    if (!target || selected?.editable === false || creating) return;
+    const status = find('[data-inline-property-status]');
+    status.textContent = 'Saving…';
+    propertyWrites = propertyWrites.then(async () => {
+      if (handle !== target || creating) return;
+      while (dirty || saving) {
+        if (!await flushNote()) { status.textContent = 'Could not save properties'; return; }
+      }
+      const before = currentMarkdown();
+      const updates = typeof fields === 'function' ? fields(fieldsFromMarkdown(before)) : fields;
+      const markdown = editNoteFrontmatter(before, recordTitle(selected), updates);
+      if (markdown !== before) {
+        source.value = markdown;
+        if (!sourceMode) load(markdown);
+        onEdit();
+        const message = Object.keys(updates).map(key => fieldLabels.get(key) ?? key).join(', ');
+        if (!await flushNote(message + ' updated')) { status.textContent = 'Could not save properties'; return; }
+      }
+      const tagFocused = document.activeElement?.id === 'tg';
+      renderSplitDetails();
+      if (tagFocused) find('#tg')?.focus();
+      status.textContent = 'Saved on this device';
+    }).catch(error => {
+      splitName.value = recordTitle(selected);
+      status.textContent = error.message;
+      setStatus(error.message);
+    });
+  }
+
+  if (split) {
+    splitName.addEventListener('change', () => applySplitFields({ title: splitName.value }));
+    source.addEventListener('change', () => { if (!creating) renderSplitDetails(); });
+    find('[data-action=export]').addEventListener('click', () => {
+      const value = handle ? currentMarkdown() : source.value;
+      const url = URL.createObjectURL(new Blob([value], { type: 'text/markdown' }));
+      const link = labelNode('a');
+      link.href = url;
+      link.download = recordTitle(selected).replace(/[\\/:*?"<>|]/g, '_') + '.md';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
+    });
+  }
+
   function saveDraft(key, draft) {
     try {
       localStorage.setItem(key, JSON.stringify(draft));
@@ -333,6 +572,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   function onEdit() {
     dirty = true;
     const markdown = currentMarkdown();
+    if (split) updateSplitWordCount(markdown);
     if (creating) {
       const data = { title: titleInput.value, kind: kindInput.value, folder: folderInput.value, markdown };
       if (saveDraft(creating.draftKey, { ...creating, ...data })) setStatus('Draft saved on this device');
@@ -350,6 +590,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     heading: chain => chain.toggleHeading({ level: 2 }),
     list: chain => chain.toggleBulletList(),
     task: chain => chain.toggleTaskList(),
+    h1: chain => chain.toggleHeading({ level: 1 }),
+    quote: chain => chain.toggleBlockquote(),
+    code: chain => chain.toggleCode(),
+    table: chain => chain.insertTable({ rows: 3, cols: 2, withHeaderRow: true }),
     undo: chain => chain.undo(),
     redo: chain => chain.redo()
   };
@@ -364,18 +608,50 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     sourceMode = value;
     mode.setAttribute('aria-pressed', String(value));
     mode.textContent = value ? 'Visual' : 'Markdown';
+    if (split) {
+      reader.dataset.mode = value ? 'md' : 'rich';
+      for (const [selector, active] of [['[data-split-markdown]', value], ['[data-split-visual]', !value]]) {
+        const button = find(selector);
+        button.classList.toggle('on', active);
+        button.setAttribute('aria-pressed', String(active));
+      }
+    }
+    renderEditorPresentation();
+  }
+
+  function renderEditorPresentation() {
+    const split = app.dataset.prototype === 'workbench' && sourceMode && !phone.matches;
+    app.classList.toggle('split-editor', split);
+    if (split) load(source.value);
+    const value = sourceMode;
     source.hidden = !value;
-    editorElement.hidden = value;
+    editorElement.hidden = value && !split;
     for (const button of toolbar.querySelectorAll('[data-format]')) button.disabled = value;
+    if (prototype) renderEditing();
     renderOutline();
   }
 
-  mode.addEventListener('click', () => {
-    if (sourceMode) load(source.value);
-    else source.value = serialize();
-    setMode(!sourceMode);
+  function switchMode(value) {
+    if (sourceMode === value) return;
+    if (!value) load(source.value);
+    else if (handle || creating) source.value = serialize();
+    setMode(value);
+  }
+  mode.addEventListener('click', () => switchMode(!sourceMode));
+  if (split) {
+    find('[data-split-visual]').addEventListener('click', () => switchMode(false));
+    find('[data-split-markdown]').addEventListener('click', () => switchMode(true));
+  }
+  let previewTimer;
+  source.addEventListener('input', () => {
+    if (app.classList.contains('split-editor')) {
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(() => {
+        if (app.classList.contains('split-editor')) load(source.value);
+      }, 100);
+    }
+    onEdit();
   });
-  source.addEventListener('input', onEdit);
   for (const button of toolbar.querySelectorAll('[data-format]')) {
     button.addEventListener('pointerdown', event => event.preventDefault());
     button.addEventListener('click', () => commands[button.dataset.format](editor.chain().focus()).run());
@@ -389,6 +665,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     source.value = markdown;
     load(markdown, options);
     renderOutline();
+    if (split) renderSplitDetails();
   }
 
   function renderOutline() {
@@ -408,16 +685,16 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     find('[data-outline]').hidden = find('[data-phone-outline]').hidden = !headings.length;
   }
 
-  function renderEditorSession() {
-    const drafting = Boolean(creating);
-    const editable = drafting || Boolean(handle && selected?.editable !== false);
-    const visible = drafting || Boolean(handle);
-    app.classList.toggle('creating-note', drafting);
-    reader.classList.toggle('is-creating', drafting);
-    reader.classList.toggle('has-formatting', editable);
-    editor.setEditable(editable, false);
+  function renderEditing() {
+    const canEdit = Boolean(handle && selected?.editable !== false);
+    const editable = Boolean(creating) || (canEdit && (!prototype || editing));
+    editNote.hidden = !prototype || Boolean(creating) || !canEdit;
+    editNote.textContent = editing ? 'Done' : 'Edit';
+    const visualEditable = editable && (!prototype || !sourceMode);
+    reader.classList.toggle('has-formatting', visualEditable);
+    editor.setEditable(visualEditable, false);
     source.readOnly = !editable;
-    if (editable) {
+    if (visualEditable) {
       editor.view.dom.setAttribute('role', 'textbox');
       editor.view.dom.setAttribute('aria-label', 'Visual Markdown editor');
       editor.view.dom.setAttribute('aria-multiline', 'true');
@@ -426,13 +703,43 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       editor.view.dom.removeAttribute('aria-label');
       editor.view.dom.removeAttribute('aria-multiline');
     }
+    toolbar.hidden = !editable || (prototype && sourceMode);
+  }
+
+  editNote.addEventListener('click', () => {
+    editing = !editing;
+    if (editing && app.dataset.prototype === 'workbench' && !sourceMode) mode.click();
+    else renderEditing();
+  });
+  sourceJump.addEventListener('click', event => {
+    event.preventDefault();
+    find('[data-sources]').scrollIntoView({ block: 'start' });
+    find('[data-sources] button')?.focus({ preventScroll: true });
+  });
+
+  function renderEditorSession() {
+    const drafting = Boolean(creating);
+    const editable = drafting || Boolean(handle && selected?.editable !== false);
+    const visible = drafting || Boolean(handle);
+    app.classList.toggle('creating-note', drafting);
+    reader.classList.toggle('is-creating', drafting);
+    renderEditing();
     find('[data-history]').hidden = drafting || !handle;
-    find('[data-properties]').hidden = drafting || !handle || !editable;
+    find('[data-properties]').hidden = Boolean(split) || drafting || !handle || !editable;
     find('[data-share]').hidden = !user || drafting || !handle || !selected?.canShare;
     find('[data-file-input]').hidden = drafting || selected?.kind !== 'input';
     captureFields.hidden = closeDraftButton.hidden = createButton.hidden = !drafting;
     mode.hidden = !visible;
-    toolbar.hidden = !editable;
+    if (split) {
+      const showModes = visible || selected?.kind === 'input';
+      find('[data-split-visual]').hidden = find('[data-split-markdown]').hidden = !showModes;
+      find('#ti').hidden = drafting;
+      find('[data-title]').classList.toggle('draft-title', drafting);
+      find('[data-action=export]').hidden = drafting || !showModes;
+      find('#actions').hidden = drafting || selected?.kind === 'raw';
+      find('#metadata').hidden = drafting || !selected;
+      split.showDetails(!drafting && Boolean(selected));
+    }
     focusButton.hidden = drafting || !selected;
     find('.phone-navigation').hidden = drafting;
     setMode(false);
@@ -452,15 +759,15 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     if (handles.has(id)) return;
     handles.set(id, opened);
     contents.set(id, opened.doc().content);
-    properties.set(id, noteProperties(opened.doc().content));
+    properties.set(id, fieldsFromMarkdown(opened.doc().content));
     opened.on('change', () => {
       contents.set(id, opened.doc().content);
-      properties.set(id, noteProperties(opened.doc().content));
+      properties.set(id, fieldsFromMarkdown(opened.doc().content));
       renderList();
     });
   }
 
-  async function flushNote() {
+  async function flushNote(message) {
     clearTimeout(autosaveTimer);
     if (saving) return saving;
     if (!dirty || !handle || creating) return true;
@@ -476,7 +783,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       if (/\n<!-- workspace-id: [a-f0-9-]{36} -->\n?$/.test(markdown)) throw new Error('Remove the workspace ID marker before saving');
       const editBase = pendingBase ?? base;
       if (markdown !== editBase.markdown) {
-        const heads = mergeMarkdownEdit(currentHandle, editBase.heads, editBase.markdown, markdown);
+        const heads = mergeMarkdownEdit(currentHandle, editBase.heads, editBase.markdown, markdown, undefined, message);
         pendingBase = { markdown, heads };
         saveDraft(key, { base, pendingBase, markdown: currentMarkdown() });
       }
@@ -515,6 +822,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   source.addEventListener('blur', () => queueMicrotask(refreshEditor));
 
   async function saveBeforeNavigation() {
+    await propertyWrites;
     if (creating) {
       if (dirty) onEdit();
       if (draftError || saving) return false;
@@ -557,11 +865,14 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   });
 
   function inView(record) {
-    if (selectedView === 'raw' || selectedView === 'input') return record.kind === selectedView;
+    if (selectedView === 'raw' || selectedView === 'input') {
+      return record.kind === selectedView && inRange(record, splitRanges[selectedView]);
+    }
     if (record.kind !== 'knowledge') return false;
     if (selectedView === 'all') return noteFilters.matches(properties.get(record.id));
     const folder = selectedView.slice('folder:'.length);
-    return record.folder === folder || record.folder?.startsWith(folder + '/');
+    return (record.folder === folder || record.folder?.startsWith(folder + '/')) &&
+      (!split || noteFilters.matches(properties.get(record.id)));
   }
 
   function propertyOrder(a, b, preset) {
@@ -580,54 +891,187 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     return 0;
   }
 
+  let search;
+  function searchRanks(query, records) {
+    if (!query || !navigator.onLine) {
+      search?.controller.abort();
+      search = undefined;
+      return query ? rankSearch(records.map(record => searchDocument(record, contents.get(record.id))), query) : [];
+    }
+    const kind = ['raw', 'input'].includes(selectedView) ? selectedView : 'knowledge';
+    const folder = selectedView.startsWith('folder:') ? selectedView.slice(7) : '';
+    const params = new URLSearchParams({ query, kind, limit: '100', ...(folder && { folder }) });
+    const key = params.toString();
+    if (search?.key === key && !search.stale) return search.results;
+    const previous = search;
+    previous?.controller.abort();
+    const controller = new AbortController();
+    const current = { key, controller, results: previous?.key === key ? previous.results : undefined };
+    search = current;
+    const timer = setTimeout(async () => {
+      try {
+        const results = [];
+        for (let offset = 0; ; offset += 100) {
+          params.set('offset', String(offset));
+          const response = await request('/api/search?' + params, {
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)])
+          });
+          if (user && response.status === 401) { setAccount(); location.reload(); return; }
+          if (!response.ok) throw new Error('Search unavailable');
+          const page = await response.json();
+          results.push(...page.results);
+          if (offset + page.results.length >= page.total || page.results.length < 100) break;
+        }
+        if (controller.signal.aborted) return;
+        current.results = results;
+      } catch {
+        if (controller.signal.aborted) return;
+        current.error = true;
+      }
+      renderList();
+    }, 160);
+    controller.signal.addEventListener('abort', () => clearTimeout(timer), { once: true });
+    return current.results;
+  }
+
   function renderList() {
-    const onNotes = selectedView === 'all';
     const folderSelected = selectedView.startsWith('folder:');
-    find('[data-delete-folder]').hidden = !user || !folderSelected;
-    find('[data-add-data]').hidden = !user || selectedView !== 'input';
-    find('[data-upload-source]').hidden = !user || selectedView !== 'raw';
+    const onNotes = selectedView === 'all' || Boolean(split && folderSelected);
+    find('[data-delete-folder]').hidden = (!user && !split) || !folderSelected;
+    find('[data-add-data]').hidden = (!user && !split) || selectedView !== 'input';
+    find('[data-upload-source]').hidden = (!user && !split) || selectedView !== 'raw';
+    if (split) {
+      find('[data-open-capture]').hidden = !onNotes && !folderSelected;
+      filter.placeholder = 'Search ' + (selectedView === 'raw' ? 'sources' : selectedView === 'input' ? 'data' : 'notes');
+      noteFilters.updateContext();
+      renderSplitDates();
+    }
     filtersPanel.hidden = !onNotes;
     if (onNotes) noteFilters.updateTags(properties.values());
     const preset = onNotes ? noteFilters.preset : '';
-    const query = filter.value.toLocaleLowerCase().trim();
-    const items = all().filter(record => inView(record) && (!query ||
-      [record.title, record.folder, contents.get(record.id), properties.get(record.id)?.project]
-        .some(value => value != null && String(value).toLocaleLowerCase().includes(query))));
+    const query = filter.value.trim();
+    const records = all().filter(inView);
+    const ranks = searchRanks(query, records);
+    const byId = new Map(records.map(record => [record.id, record]));
+    const searchTitles = new Map((ranks ?? []).map(result => [result.id, result.title]));
+    const items = query ? (ranks ?? []).map(result => byId.get(result.id)).filter(Boolean) : records;
     const sortControl = find('[data-sort]');
-    sortControl.hidden = Boolean(preset);
+    sortControl.hidden = Boolean(preset || query);
     const sort = sortControl.value;
-    items.sort((a, b) => propertyOrder(a, b, preset) || (sort === 'name' ? a.title.localeCompare(b.title) :
-      ((a.createdAt ?? '').localeCompare(b.createdAt ?? '') * (sort === 'old' ? 1 : -1)) || a.title.localeCompare(b.title)));
+    if (!query) items.sort((a, b) => propertyOrder(a, b, preset) || (sort === 'name' ? recordTitle(a).localeCompare(recordTitle(b)) :
+      ((a.createdAt ?? '').localeCompare(b.createdAt ?? '') * (sort === 'old' ? 1 : -1)) || recordTitle(a).localeCompare(recordTitle(b))));
     const list = find('[data-document-list]');
     list.replaceChildren();
     const incomplete = !navigator.onLine && (query || (onNotes && noteFilters.active)) &&
-      (settings.notes ?? []).some(note => !contents.has(note.id));
-    find('[data-result-count]').textContent = items.length + (items.length === 1 ? ' record' : ' records') +
+      (selectedView === 'input' ? all().filter(record => record.kind === 'input') : settings.notes ?? [])
+        .some(note => selectedView !== 'raw' && !contents.has(note.id));
+    const pending = query && ranks === undefined && !search?.error;
+    find('[data-result-count]').textContent = search?.error ? 'Search unavailable' : pending ? 'Searching…' :
+      items.length + (items.length === 1 ? ' record' : ' records') +
       (incomplete ? ' · Offline copy incomplete' : '');
-    if (!items.length) list.append(labelNode('li', 'no-results', query || (onNotes && noteFilters.active) ?
+    if (!items.length && !pending && !search?.error) list.append(labelNode('li', 'no-results', query || (onNotes && noteFilters.active) ?
       'No matching records.' : 'Nothing in this view yet.'));
+    const groupDates = (app.dataset.prototype === 'timeline' || split && (selectedView === 'input' || selectedView === 'raw') &&
+      !splitRanges[selectedView]?.month) && sort !== 'name' && !preset && !query;
+    list.toggleAttribute('data-grouped-dates', groupDates);
+    let lastDate;
     for (const record of items) {
+      if (groupDates && record.createdAt) {
+        const date = split ? record.createdAt.slice(0, 7) : new Date(record.createdAt).toDateString();
+        if (date !== lastDate) {
+          const label = new Intl.DateTimeFormat(undefined, { ...(split ? {} : { day: 'numeric' }), month: 'long', year: 'numeric' })
+            .format(new Date(record.createdAt));
+          list.append(labelNode('li', 'timeline-date-label', label));
+          lastDate = date;
+        }
+      }
       const row = labelNode('li');
       const button = labelNode('button', 'record-row');
       button.type = 'button';
+      button.dataset.recordId = record.id;
       if (record.id === selected?.id) button.setAttribute('aria-current', 'true');
       const top = labelNode('span', 'row-heading');
-      top.append(labelNode('strong', '', record.title), labelNode('span', 'row-date', formatDate(record.createdAt)));
+      if (split && properties.get(record.id)?.pinned) top.insertAdjacentHTML('afterbegin', pinIcon(true));
+      top.append(labelNode('strong', '', searchTitles.get(record.id) ?? recordTitle(record)));
+      if (!split) top.append(labelNode('span', 'row-date', formatDate(record.createdAt)));
       const preview = excerpt(contents.get(record.id));
       const fields = properties.get(record.id) ?? {};
       const details = preset === 'awaiting' ? [fields.project, fields['follow-up'] || 'No follow-up date'] :
         preset === 'quotes' ? [fields.project, fields.currency, Number.isFinite(fields.price) ? fields.price : 'No price'] : [];
-      details.push(fields.priority, ...(fields.tags ?? []));
+      if (!preset && app.dataset.prototype === 'catalogue') details.push(fields.status);
+      details.push(...(split ? [] : [fields.priority]), ...(fields.tags ?? []).map(tag => split ? '#' + tag : tag));
       const meta = labelNode('span', 'row-meta', record.folder?.split('/').at(-1) ||
         ({ raw: 'Original', input: 'Input', knowledge: 'Knowledge' }[record.kind]));
       button.append(top);
-      const metadata = details.filter(value => value != null && value !== '').join(' · ');
-      if (metadata) button.append(labelNode('span', 'row-filter-meta', metadata));
-      if (preview) button.append(labelNode('span', 'row-preview', preview));
-      if (!preview || record.folder) button.append(meta);
-      button.addEventListener('click', () => void select(record));
+      if (split) {
+        const secondary = labelNode('small', 'split-row-details');
+        const priority = priorities.indexOf(fields.priority) + 1;
+        if (priority) secondary.append(labelNode('span', 'pr p' + priority, 'P' + priority));
+        const date = record.createdAt && new Intl.DateTimeFormat('en-GB', {
+          day: 'numeric', month: 'short', year: 'numeric'
+        }).format(new Date(record.createdAt));
+        const upstream = record.links?.map(id => all().find(candidate => candidate.id === id)).find(Boolean);
+        const fileType = record.kind === 'raw' && record.title.includes('.') ? record.title.split('.').at(-1).toUpperCase() : '';
+        details.push(record.folder?.split('/').at(-1) || (upstream && recordTitle(upstream)) || fileType, date);
+        const text = details.filter(value => value != null && value !== '' && value !== false).join(' · ');
+        if (text) secondary.append((priority ? ' · ' : '') + text);
+        button.append(secondary);
+      } else {
+        const metadata = details.filter(value => value != null && value !== '').join(' · ');
+        if (metadata) button.append(labelNode('span', 'row-filter-meta', metadata));
+        if (preview) button.append(labelNode('span', 'row-preview', preview));
+        if (!preview || record.folder) button.append(meta);
+      }
+      button.addEventListener('click', () => {
+        if (split && !phone.matches && selected?.id === record.id) void closeSplitRecord();
+        else void select(record);
+      });
       row.append(button);
       list.append(row);
+    }
+  }
+
+  function renderSplitDates() {
+    const section = find('[data-split-dates]');
+    const timeView = selectedView === 'raw' || selectedView === 'input';
+    section.hidden = !timeView;
+    find('.library-section.folders').hidden = timeView;
+    find('.saved-views').hidden = timeView;
+    const noteTab = find('[data-views] button');
+    if (selectedView.startsWith('folder:')) noteTab?.setAttribute('aria-current', 'true');
+    if (!timeView) return;
+    const range = splitRanges[selectedView];
+    const dated = all().filter(record => record.kind === selectedView && record.createdAt);
+    const dates = dated.map(record => record.createdAt);
+    const fingerprint = JSON.stringify([selectedView, range, dates]);
+    if (section.dataset.dates === fingerprint) return;
+    section.dataset.dates = fingerprint;
+    section.replaceChildren(labelNode('h2', '', 'Date range'));
+    const unique = values => [...new Set(values)].sort().reverse();
+    function add(label, next, className = '') {
+      const button = labelNode('button', 'row ' + className);
+      button.type = 'button';
+      button.append(labelNode('span', '', label), labelNode('small', '', String(dated.filter(record => inRange(record, next)).length)));
+      if (JSON.stringify(next) === JSON.stringify(range)) button.classList.add('on');
+      button.addEventListener('click', () => {
+        splitRanges[selectedView] = next;
+        renderList();
+        section.querySelector('.row.on')?.focus({ preventScroll: true });
+      });
+      section.append(button);
+    }
+    const dateLabel = (date, options) => new Intl.DateTimeFormat(undefined, { ...options, timeZone: 'UTC' }).format(new Date(date));
+    add('View all', null);
+    for (const year of unique(dates.map(date => date.slice(0, 4)))) {
+      add(year, { year });
+      if (range?.year !== year) continue;
+      for (const month of unique(dates.filter(date => date.startsWith(year)).map(date => date.slice(0, 7)))) {
+        add(dateLabel(month + '-01', { month: 'long' }), { year, month }, 'range-month');
+        if (range.month !== month) continue;
+        for (const week of unique(dates.filter(date => date.startsWith(month)).map(weekStart))) {
+          add('Week of ' + dateLabel(week, { day: 'numeric', month: 'short' }), { year, month, week }, 'range-week');
+        }
+      }
     }
   }
 
@@ -642,6 +1086,11 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       button.style.setProperty('--depth', depth);
       button.innerHTML = symbols[symbol];
       button.append(labelNode('span', 'view-label', text));
+      if (depth && app.dataset.prototype === 'folders') {
+        const hierarchy = labelNode('span', 'folder-ancestry', value.slice(7).split('/').slice(0, -1).join(' / '));
+        hierarchy.setAttribute('aria-hidden', 'true');
+        button.querySelector('.view-label').prepend(hierarchy);
+      }
       if (count !== undefined) button.append(labelNode('span', 'view-count', String(count)));
       if (selectedView === value) button.setAttribute('aria-current', 'true');
       button.addEventListener('click', async () => {
@@ -649,15 +1098,16 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         selectedView = value;
         find('[data-index-status]').textContent = '';
         filter.value = '';
-        showPhoneReader(false);
+        if (!split?.drawerOpen) showPhoneReader(false);
         renderNavigation();
         renderList();
       });
       parent.append(button);
     }
     add(views, 'all', 'Notes', 'layers', all().filter(record => record.kind === 'knowledge').length);
+    if (split) find('[data-split-note-count]').textContent = all().filter(record => record.kind === 'knowledge').length;
     add(views, 'input', 'Data', 'inbox', all().filter(record => record.kind === 'input').length);
-    add(views, 'raw', 'Source', 'files', all().filter(record => record.kind === 'raw').length);
+    add(views, 'raw', split ? 'Sources' : 'Source', 'files', all().filter(record => record.kind === 'raw').length);
     const counts = new Map((settings.folders ?? []).filter(Boolean).map(folder => [folder, 0]));
     for (const record of all()) {
       if (record.kind !== 'knowledge' || !record.folder) continue;
@@ -669,7 +1119,27 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     }
     for (const [path, count] of [...counts].sort(([a], [b]) => a.localeCompare(b))) {
       const parts = path.split('/');
-      add(folders, 'folder:' + path, parts.at(-1), 'folder', count, parts.length - 1);
+      if (!split) add(folders, 'folder:' + path, parts.at(-1), 'folder', count, parts.length - 1);
+      else {
+        if (parts.slice(1).some((_, index) => closedFolders.has(parts.slice(0, index + 1).join('/')))) continue;
+        const row = labelNode('div', 'split-subfolder');
+        row.style.paddingInlineStart = (parts.length - 1) * 12 + 'px';
+        const hasChildren = [...counts.keys()].some(candidate => candidate.startsWith(path + '/'));
+        const expander = labelNode(hasChildren ? 'button' : 'span', 'cr', hasChildren ? closedFolders.has(path) ? '▸' : '▾' : '');
+        if (hasChildren) {
+          expander.type = 'button';
+          expander.setAttribute('aria-expanded', String(!closedFolders.has(path)));
+          expander.setAttribute('aria-label', (closedFolders.has(path) ? 'Expand ' : 'Collapse ') + parts.at(-1));
+          expander.addEventListener('click', () => {
+            if (closedFolders.has(path)) closedFolders.delete(path);
+            else closedFolders.add(path);
+            renderNavigation();
+          });
+        }
+        row.append(expander);
+        add(row, 'folder:' + path, parts.at(-1), 'folder', count);
+        folders.append(row);
+      }
     }
     if (!counts.size) folders.append(labelNode('p', 'no-folders', 'No folders yet'));
     renderSavedViewLinks();
@@ -680,7 +1150,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   function renderSavedViewLinks() {
     const links = find('[data-saved-view-links]');
     const options = noteFilters.viewOptions();
-    links.closest('section').hidden = !options.length;
+    links.closest('section').hidden = split ? ['input', 'raw'].includes(selectedView) : !options.length;
+    if (split) find('.saved-views > .row').classList.toggle('on', selectedView === 'all' && !noteFilters.active);
     if (links.children.length !== options.length ||
         options.some(([key, name], index) => links.children[index].dataset.view !== key ||
           links.children[index].textContent !== name)) {
@@ -694,16 +1165,19 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
           if (!await saveBeforeNavigation()) return;
           selectedView = 'all';
           filter.value = '';
-          showPhoneReader(false);
-          noteFilters.selectView(key);
+          if (!split?.drawerOpen) showPhoneReader(false);
+          const folder = noteFilters.selectView(key);
+          if (split && folder) selectedView = 'folder:' + folder;
           renderNavigation();
+          if (split && folder) renderList();
           if (phone.matches) filtersPanel.querySelector('summary').focus();
         });
         return button;
       }));
     }
     for (const button of links.children) {
-      button.setAttribute('aria-pressed', String(selectedView === 'all' && noteFilters.selectedView === button.dataset.view));
+      button.setAttribute('aria-pressed', String((selectedView === 'all' || split && selectedView.startsWith('folder:')) &&
+        noteFilters.selectedView === button.dataset.view));
     }
   }
 
@@ -719,60 +1193,115 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     images.clear();
     const links = find('[data-related]');
     const rawStatus = find('[data-raw-status]');
+    if (split) links.after(rawStatus);
     links.replaceChildren();
     const related = record.kind === 'raw' ? [record] : record.links.map(id => all().find(item => item.id === id)).filter(Boolean);
+    if (split) {
+      const lineage = find('#links');
+      const linked = new Map([...related, ...all().filter(item => item.links?.includes(record.id))]
+        .filter(item => item.id !== record.id).map(item => [item.id, item]));
+      lineage.replaceChildren();
+      if (linked.size) {
+        lineage.append(labelNode('span', 'lb', 'Linked records'));
+        for (const item of linked.values()) {
+          const button = labelNode('button', 'b chip', kindName(item) + ' · ' + recordTitle(item));
+          button.type = 'button';
+          button.addEventListener('click', () => void select(item, { followLink: true }));
+          lineage.append(button);
+        }
+      }
+      lineage.append(sourceJump);
+      lineage.hidden = !linked.size && !related.length;
+    }
     const raw = related.filter(item => item.kind === 'raw');
     rawStatus.hidden = !raw.length;
     const recovery = settings.note?.id === record.id ? settings.recoveries ?? [] : [];
     find('[data-source-heading]').textContent = recovery.length ? 'Sources and recovery' : 'Sources';
     find('[data-sources]').hidden = !related.length && !recovery.length;
+    sourceJump.hidden = !(prototype || split) || find('[data-sources]').hidden;
+    sourceJump.textContent = recovery.length ? 'Sources and recovery' : split ? 'Sources' : `Sources (${related.length})`;
+    if (split && recovery.length) find('#links').hidden = false;
     find('[data-phone-sources]').disabled = find('[data-sources]').hidden;
+    let sourceCard;
     for (const item of related) {
       const row = labelNode('div', 'source-row');
       const icon = labelNode('span', 'source-icon');
       icon.innerHTML = symbols[item.kind === 'raw' ? 'files' : 'note'];
       row.append(icon);
       const label = labelNode('span', 'source-label');
-      label.append(labelNode('strong', '', item.title), labelNode('small', '', labels[item.kind]));
+      label.append(labelNode('strong', '', item.title));
+      if (!split || item.kind !== 'raw') label.append(labelNode('small', '', labels[item.kind]));
       row.append(label);
-      const open = labelNode('button', 'quiet', item.kind === 'raw' ? 'Open original' : 'Open');
+      const open = labelNode('button', split ? 'b' : 'quiet', item.kind === 'raw' ? 'Open original' : 'Open');
       open.type = 'button';
       const display = labelNode('div', 'original-preview');
       open.addEventListener('click', async () => {
-        if (item.kind !== 'raw') return void select(item);
-        const bytes = await rawAdapter(item).read();
-        if (!bytes) { rawStatus.textContent = 'Original unavailable on this device'; return; }
+        if (item.kind !== 'raw') return void select(item, { followLink: Boolean(split) });
+        open.disabled = true;
+        let bytes;
+        try {
+          bytes = await rawAdapter(item).read();
+          if (!bytes && navigator.onLine) {
+            await rawAdapter(item).sync();
+            bytes = await rawAdapter(item).read();
+          }
+        } catch { /* The row reports unavailable content below. */ }
+        finally { open.disabled = false; }
+        if (!display.isConnected) return;
+        if (!bytes) {
+          display.replaceChildren(labelNode('p', '', 'Original unavailable on this device'));
+          return;
+        }
+        // Earlier vaults cached PDFs under the generic binary type.
+        if (split && bytes.type === 'application/octet-stream' && await bytes.slice(0, 5).text() === '%PDF-') {
+          bytes = bytes.slice(0, bytes.size, 'application/pdf');
+        }
+        if (!display.isConnected) return;
         const url = URL.createObjectURL(bytes);
         images.add(url);
-        if (['image/png', 'image/jpeg'].includes(bytes.type)) {
+        if (['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(bytes.type)) {
           const image = document.createElement('img');
           image.alt = item.title;
           image.src = url;
           display.replaceChildren(image);
         } else {
-          const download = labelNode('a', '', 'Download ' + item.title);
+          const download = labelNode('a', split ? 'b source-download' : '', 'Download ' + item.title);
           download.href = url;
           download.download = item.title;
-          display.replaceChildren(download);
+          if (split && (bytes.type === 'application/pdf' || bytes.type === 'text/plain')) {
+            const preview = document.createElement('iframe');
+            preview.title = item.title;
+            preview.src = url;
+            if (bytes.type === 'text/plain') preview.setAttribute('sandbox', '');
+            display.replaceChildren(preview, download);
+          } else {
+            display.replaceChildren(download);
+            if (split) download.click();
+          }
         }
       });
       row.append(open);
-      links.append(row, display);
+      if (split) {
+        const card = labelNode('div', 'split-source-card');
+        if (item.id === record.id) sourceCard = card;
+        card.append(row, display);
+        links.append(card);
+      } else links.append(row, display);
     }
     if (record.kind === 'raw' && record.intake) {
       const intake = labelNode('div', 'source-intake');
       const { status: intakeStatus, dataId, error } = record.intake;
-      intake.append(labelNode('p', '', intakeStatus === 'complete' ? 'Extraction complete' :
+      intake.append(labelNode('span', 'extraction-status status-' + intakeStatus, intakeStatus === 'complete' ? 'Extraction complete' :
         intakeStatus === 'failed' ? 'Extraction failed. ' + (error ?? '') : 'Extraction queued'));
       const data = all().find(item => item.id === dataId);
       if (data) {
-        const open = labelNode('button', 'quiet', 'Open extracted Data');
+        const open = labelNode('button', split ? 'b' : 'quiet', 'Open extracted Data');
         open.type = 'button';
-        open.addEventListener('click', () => void select(data));
+        open.addEventListener('click', () => void select(data, { followLink: Boolean(split) }));
         intake.append(open);
       }
       if (intakeStatus === 'failed' && record.editable) {
-        const retry = labelNode('button', 'quiet', 'Retry extraction');
+        const retry = labelNode('button', split ? 'b' : 'quiet', 'Retry extraction');
         retry.type = 'button';
         retry.addEventListener('click', async () => {
           retry.disabled = true;
@@ -781,7 +1310,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         });
         intake.append(retry);
       }
-      links.append(intake);
+      (sourceCard ?? links).append(intake);
     }
     for (const item of recovery) {
       const open = labelNode('button', 'quiet recovery-link', 'Recover competing file save');
@@ -813,6 +1342,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       links.append(open);
     }
     rawStatus.textContent = raw.length ? 'Syncing originals' : '';
+    if (split && raw.length) (sourceCard ?? links).append(rawStatus);
     if (raw.length) Promise.all(raw.map(item => rawAdapter(item).sync())).then(() => {
       if (selected?.id === record.id) rawStatus.textContent = raw.length === 1 ? 'Original available offline' : 'Originals available offline';
     }).catch(() => {
@@ -820,13 +1350,20 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     });
   }
 
-  async function select(record, { navigate = true, mobile = true } = {}) {
+  async function select(record, { navigate = true, mobile = true, followLink = false } = {}) {
     if (!await saveBeforeNavigation()) return;
+    if (split && followLink) {
+      selectedView = record.kind === 'knowledge' ? 'all' : record.kind;
+      noteFilters.clear();
+      filter.value = '';
+      renderNavigation();
+    }
     const generation = ++renderId;
     unsubscribe?.();
     unsubscribe = undefined;
     selected = record;
     handle = undefined;
+    editing = false;
     savedOnDevice = false;
     renderEditorSession();
     find('[data-empty]').hidden = true;
@@ -836,9 +1373,13 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     find('[data-back]').hidden = !mobile;
     find('[data-title]').textContent = record.title;
     find('[data-date]').textContent = formatDate(record.createdAt);
-    find('[data-location]').textContent = record.folder ? record.folder.replaceAll('/', ' / ') :
-      labels[record.kind];
+    find('[data-location]').textContent = displayLocation(record);
     setStatus('Opening record');
+    if (split) {
+      find('#item-kind').textContent = kindName(record);
+      find('#metadata').open = true;
+      find('[data-inline-property-status]').textContent = '';
+    }
     renderList();
     if (navigate) {
       const url = new URL(location.href);
@@ -883,18 +1424,46 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
           text = await response.text();
         }
         if (generation !== renderId) return;
-        body.textContent = text;
-        body.hidden = !text;
+        body.textContent = split ? '' : text;
+        body.hidden = !text || Boolean(split);
+        if (split) {
+          source.value = text;
+          if (record.kind === 'input') {
+            load(text, { resetUndo: true });
+            setMode(false);
+          }
+        }
       }
       if (generation !== renderId) return;
       find('[data-note-panel]').hidden = false;
+      if (split) renderSplitDetails();
       showSources(record);
       if (!dirty) setStatus('');
       updateConnection();
-      reader.scrollTop = 0;
+      (split ? find('.sc') : reader).scrollTop = 0;
     } catch {
       if (generation === renderId) setStatus('This record is unavailable on this device');
     }
+  }
+
+  async function closeSplitRecord() {
+    if (!await saveBeforeNavigation()) return;
+    renderId++;
+    unsubscribe?.();
+    unsubscribe = undefined;
+    selected = handle = base = pendingBase = undefined;
+    savedOnDevice = false;
+    for (const url of images) URL.revokeObjectURL(url);
+    images.clear();
+    renderEditorSession();
+    find('[data-note-panel]').hidden = true;
+    find('[data-empty]').hidden = false;
+    setStatus('');
+    const url = new URL(location.href);
+    url.searchParams.delete('id');
+    history.replaceState(null, '', url);
+    showPhoneReader(false);
+    renderList();
   }
 
   async function warmNotes() {
@@ -922,6 +1491,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         JSON.stringify(selected?.links) !== JSON.stringify(nextRecord?.links) ||
         JSON.stringify(selected?.intake) !== JSON.stringify(nextRecord?.intake);
       settings = next;
+      if (search) search.stale = true;
       localStorage.setItem(accountKeyFor('workspace-config', user), JSON.stringify(settings));
       repo.updateRecords?.(settings.records.filter(record => record.url));
       if (user) noteFilters.updateViews(next.views ?? []);
@@ -938,7 +1508,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
           return;
         }
         selected = all().find(item => item.id === currentId) ?? selected;
-        find('[data-location]').textContent = selected.folder ? selected.folder.replaceAll('/', ' / ') : labels[selected.kind];
+        find('[data-location]').textContent = displayLocation(selected);
         if (sourcesChanged) showSources(selected);
         updateConnection();
       }
@@ -958,32 +1528,47 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     input.value = folder;
   }
 
-  async function openCapture(fromInput = false, destination) {
+  async function openCapture(fromInput = false, destination, original) {
     if (!await saveBeforeNavigation()) return;
     const inputRecord = fromInput && selected?.kind === 'input' ? selected : undefined;
-    const draftKey = draftKeyFor(inputRecord ? newDraftKey + ':' + inputRecord.id :
+    const upstream = inputRecord || original?.record;
+    const draftKey = draftKeyFor(upstream ? newDraftKey + ':' + upstream.id :
       destination === 'input' ? newDraftKey + ':data' : newDraftKey);
     const draft = readDraft(draftKey);
-    creating = { draftKey, requestId: draft?.requestId ?? crypto.randomUUID(), sourceId: inputRecord?.id,
+    creating = { draftKey, requestId: draft?.requestId ?? crypto.randomUUID(), sourceId: upstream?.id,
+      properties: draft?.properties ?? {},
       returnReader: app.classList.contains('show-note') };
-    titleInput.value = draft?.title ?? inputRecord?.title ?? '';
+    titleInput.value = draft?.title ?? (original ? original.record.title.replace(/\.[^.]+$/, '') : inputRecord?.title) ?? '';
     kindInput.value = destination ?? draft?.kind ?? (!user && !inputRecord && selectedView === 'input' ? 'input' : 'knowledge');
     kindInput.closest('label').hidden = Boolean(user);
     fillFolders(folderInput, draft?.folder ?? (selectedView.startsWith('folder:') ? selectedView.slice(7) : ''));
     find('[data-folder-field]').hidden = kindInput.value !== 'knowledge';
     base = undefined;
-    source.value = draft?.markdown ?? (inputRecord ? handle?.doc().content ?? find('[data-record-body]').textContent : '');
+    const stagedMarkdown = inputRecord && (handle?.doc().content ?? (split ? source.value : find('[data-record-body]').textContent));
+    source.value = draft?.markdown ?? original?.markdown ?? (stagedMarkdown || '');
+    if (split) {
+      draftDetails.hidden = kindInput.value !== 'knowledge';
+      draftDetails.open = Boolean(inputRecord);
+      const fields = { ...fieldsFromMarkdown(source.value), ...creating.properties };
+      for (const key of ['description', 'priority', 'tags']) {
+        draftDetails.querySelector('[name=' + key + ']').value = Array.isArray(fields[key]) ? fields[key].join(', ') : fields[key] ?? '';
+      }
+      draftDetails.querySelector('[name=pinned]').checked = Boolean(fields.pinned);
+      updateSplitWordCount(source.value);
+    }
     load(source.value, { resetUndo: true });
     find('[data-title]').textContent = inputRecord ? 'File as note' : destination === 'input' ? 'Add data' : 'New note';
     find('[data-date]').textContent = '';
+    sourceJump.hidden = true;
     find('[data-location]').textContent = '';
     find('[data-record-body]').hidden = find('[data-empty]').hidden = find('[data-sources]').hidden = true;
+    if (split) find('#links').hidden = true;
     find('[data-note-panel]').hidden = false;
     showPhoneReader(true);
     renderEditorSession();
     setStatus(draft ? 'Draft saved on this device' : '');
     titleInput.focus();
-    if (inputRecord) onEdit();
+    if (upstream) onEdit();
   }
 
   async function api(path, method, payload) {
@@ -1002,7 +1587,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     const kind = kindInput.value;
     const folder = kind === 'knowledge' ? folderInput.value : undefined;
     const title = titleInput.value.trim();
-    const markdown = currentMarkdown();
+    let markdown = currentMarkdown();
     if (!title || !markdown.trim()) { setStatus('Enter a title and note content'); return; }
     if (!navigator.onLine) { setStatus('Draft saved on this device. Reconnect to create the note.'); return; }
     if (kind === 'knowledge' && folderInput.selectedOptions[0]?.disabled) {
@@ -1011,9 +1596,12 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     }
     createButton.disabled = closeDraftButton.disabled = find('[data-draft-folder]').disabled = true;
     titleInput.disabled = kindInput.disabled = folderInput.disabled = true;
+    const properties = creating.properties;
+    if (draftDetails) for (const control of draftDetails.querySelectorAll('input, textarea, select')) control.disabled = true;
     editor.setEditable(false, false);
     source.readOnly = true;
     try {
+      if (split && kind === 'knowledge') markdown = editNoteFrontmatter(markdown, title, { ...properties, title });
       saving = postRecord('/capture', { requestId, sourceId, kind, title, markdown, folder });
       const result = await saving;
       saving = undefined;
@@ -1033,8 +1621,12 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       saving = undefined;
       createButton.disabled = closeDraftButton.disabled = find('[data-draft-folder]').disabled = false;
       titleInput.disabled = kindInput.disabled = folderInput.disabled = false;
-      source.readOnly = selected?.editable === false && !creating;
-      if (creating) editor.setEditable(true, false);
+      if (draftDetails) for (const control of draftDetails.querySelectorAll('input, textarea, select')) control.disabled = false;
+      if (prototype) renderEditing();
+      else {
+        source.readOnly = selected?.editable === false && !creating;
+        if (creating) editor.setEditable(true, false);
+      }
     }
   }
 
@@ -1044,8 +1636,14 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   find('[data-file-input]').addEventListener('click', () => void openCapture(true));
   titleInput.addEventListener('input', onEdit);
   folderInput.addEventListener('change', onEdit);
+  if (draftDetails) draftDetails.addEventListener('input', event => {
+    const field = event.target;
+    creating.properties[field.name] = field.type === 'checkbox' ? field.checked : field.value;
+    onEdit();
+  });
   kindInput.addEventListener('change', () => {
     find('[data-folder-field]').hidden = kindInput.value !== 'knowledge';
+    if (draftDetails) draftDetails.hidden = kindInput.value !== 'knowledge';
     onEdit();
   });
 
@@ -1060,19 +1658,22 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     moveDialog.showModal();
   });
   find('[data-close-move]').addEventListener('click', () => moveDialog.close());
+  async function moveNote(folder) {
+    const { id, folder: from } = selected;
+    const moved = await postRecord('/move', { id, from, folder });
+    selectedView = moved.folder ? 'folder:' + moved.folder : 'all';
+    await refresh();
+    await select(moved);
+    setStatus('Note moved');
+  }
   moveDialog.querySelector('form').addEventListener('submit', async event => {
     event.preventDefault();
     const button = event.submitter;
-    const { id, folder: from } = selected;
     const folder = moveFolder.value;
     button.disabled = true;
     try {
-      const moved = await postRecord('/move', { id, from, folder });
-      selectedView = moved.folder ? 'folder:' + moved.folder : 'all';
-      await refresh();
-      await select(moved);
+      await moveNote(folder);
       moveDialog.close();
-      setStatus('Note moved');
     } catch (error) {
       await refresh();
       fillFolders(moveFolder, folder);
@@ -1104,7 +1705,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   find('[data-properties]').addEventListener('click', async () => {
     if (!await saveBeforeNavigation()) return;
     propertiesBase = { markdown: handle.doc().content, heads: handle.heads() };
-    const fields = noteProperties(propertiesBase.markdown);
+    const fields = fieldsFromMarkdown(propertiesBase.markdown);
     for (const [key] of propertyFields) {
       propertiesForm.elements.namedItem(key).value = key === 'tags' ? fields.tags?.join(', ') ?? '' : fields[key] ?? '';
     }
@@ -1117,7 +1718,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     const button = event.submitter;
     button.disabled = true;
     try {
-      const markdown = editProperties(propertiesBase.markdown, Object.fromEntries(new FormData(propertiesForm)));
+      const fields = Object.fromEntries(new FormData(propertiesForm));
+      const markdown = editProperties(propertiesBase.markdown, fields);
       if (markdown !== propertiesBase.markdown) {
         mergeMarkdownEdit(handle, propertiesBase.heads, propertiesBase.markdown, markdown);
         await repo.flush();
@@ -1151,7 +1753,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     const revisions = getAllChanges(document).map(decodeChange).reverse();
     revisionInput.replaceChildren(new Option('Current version', ''), ...revisions.map((revision, index) => {
       const date = revision.time > 0 ? new Date(revision.time * 1000).toLocaleString() : 'Time unavailable';
-      return new Option('Revision ' + (revisions.length - index) + ' · ' + date, encodeHeads([revision.hash])[0]);
+      return new Option((revision.message || 'Revision ' + (revisions.length - index)) + ' · ' + date, encodeHeads([revision.hash])[0]);
     }));
     if (revisions.length) revisionInput.selectedIndex = 1;
     showRevision();
@@ -1183,13 +1785,22 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   function showPhoneReader(value) {
     app.classList.toggle('show-note', value);
     app.classList.remove('show-menu');
-    find('[data-menu]').setAttribute('aria-expanded', 'false');
+    if (!app.dataset.prototype || phone.matches) find('[data-menu]').setAttribute('aria-expanded', 'false');
     find('[data-back]').hidden = !value;
     find('[data-phone-library]').setAttribute('aria-pressed', String(!value));
     find('[data-phone-reader]').setAttribute('aria-pressed', String(value));
+    if (prototype) prototype.navigate(value);
+    if (split) split.navigate(value);
   }
   async function showLibrary() { if (await saveBeforeNavigation()) showPhoneReader(false); }
   find('[data-back]').addEventListener('click', showLibrary);
+  if (split) {
+    find('#close-item').addEventListener('click', () => void closeSplitRecord());
+    find('[data-split-all-notes]').addEventListener('click', () => {
+      noteFilters.clear();
+      find('[data-views] button').click();
+    });
+  }
   find('[data-phone-library]').addEventListener('click', showLibrary);
   find('[data-phone-reader]').addEventListener('click', () => { if (selected) showPhoneReader(true); });
   find('[data-phone-sources]').addEventListener('click', () => {
@@ -1199,6 +1810,16 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   });
   filter.addEventListener('input', renderList);
   find('[data-sort]').addEventListener('change', renderList);
+  if (prototype) {
+    app.addEventListener('prototypechange', () => {
+      if (handle || creating) renderEditorPresentation();
+      renderNavigation();
+      renderList();
+    });
+    phone.addEventListener('change', () => {
+      if (handle || creating) renderEditorPresentation();
+    });
+  }
   function connection() {
     updateConnection();
     renderList();
@@ -1209,10 +1830,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   }
   window.addEventListener('online', connection);
   window.addEventListener('offline', connection);
-  if (user) {
-    find('[data-account]').hidden = false;
+  if (user || split) {
+    find('[data-account]').hidden = !user;
     find('[data-new-folder]').hidden = find('[data-draft-folder]').hidden = false;
-    mountHostedControls(container, { user, mcpEnabled: settings.mcpEnabled, api,
+    mountHostedControls(container, { user, mcpEnabled: settings.mcpEnabled, googleSignIn: settings.googleSignIn, api,
       listFolders: () => settings.folders,
       current: () => ({ record: selected, folder: selectedView.startsWith('folder:') ? selectedView.slice(7) : '',
         draftFolder: folderInput.value }),
@@ -1220,9 +1841,13 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       signOut: async () => { await api('/api/logout', 'POST'); setAccount(); location.reload(); },
       selectSource: async record => { selectedView = 'raw'; await refresh(); await select(record); },
       selectFolder: async folder => {
+        if (split) {
+          const parts = folder.split('/');
+          for (let index = 1; index < parts.length; index++) closedFolders.delete(parts.slice(0, index).join('/'));
+        }
         selectedView = folder ? 'folder:' + folder : 'all';
         await refresh();
-        showPhoneReader(false);
+        if (!split?.drawerOpen) showPhoneReader(false);
       },
       selectDraftFolder: folder => {
         if (!creating) return;
@@ -1238,7 +1863,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   renderNavigation();
   renderList();
   const requested = route.get('id');
-  const initial = requested ? all().find(record => record.id === requested) : settings.note;
+  const initial = requested ? all().find(record => record.id === requested) : split && phone.matches ? undefined : settings.note;
   if (initial) {
     if (initial.kind !== 'knowledge') selectedView = initial.kind;
     await select(initial, { navigate: false, mobile: Boolean(requested) });

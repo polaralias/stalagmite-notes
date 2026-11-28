@@ -35,12 +35,13 @@ const recordPath = /^\/api\/records\/([a-f0-9-]{36})(?:\/(move|share|link|restor
 const downloadPath = /^\/records\/([a-f0-9-]{36})$/;
 const recoveryPath = /^\/recovery\/([a-f0-9-]{36})$/;
 
-export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth }) {
+export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth, google }) {
   return async (request, response, url, scanError) => {
     const path = url.pathname;
     const method = request.method;
     if (method === 'GET' && path === '/healthz') { json(response, { status: 'ok' }); return true; }
-    if (mcpEnabled && oauth && await oauth.handle(request, response, url)) return true;
+    if (google && await google.handle(request, response, url)) return true;
+    if (oauth && await oauth.handle(request, response, url)) return true;
     const downloads = downloadPath.exec(path);
     const recovery = recoveryPath.exec(path);
     const isMcp = path === '/mcp';
@@ -50,23 +51,41 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth 
     try {
       if (isMcp && !mcpEnabled) throw new HttpError(404, 'Not found');
       const bearer = Boolean(request.headers.authorization);
-      if ((!bearer && method !== 'GET' && request.headers.origin !== origin) ||
+      if ((!bearer && !isMcp && method !== 'GET' && request.headers.origin !== origin) ||
           (request.headers.origin && request.headers.origin !== origin)) throw new HttpError(403, 'Origin mismatch');
       if (method === 'POST' && path === '/api/login') {
+        if (google) throw new HttpError(403, 'Sign in with Google');
         const login = await accounts.login(await input(request, 8192), request.socket.remoteAddress);
         if (!login) throw new HttpError(401, 'Invalid credentials or too many attempts');
         response.setHeader('Set-Cookie', accounts.cookie(login.token));
         json(response, login.user);
         return true;
       }
-      const user = accounts.authenticate(request, { bearerOnly: isMcp }) ??
-        (isMcp && oauth ? await oauth.authenticate(request.headers.authorization) : undefined);
+      const user = accounts.authenticate(request, { bearerOnly: isMcp, googleOnly: Boolean(google) }) ??
+        (oauth && (isMcp || google && path.startsWith('/api/')) ? await oauth.authenticate(request.headers.authorization) : undefined);
       if (!user) {
-        if (isMcp) response.setHeader('WWW-Authenticate', oauth?.challenge ?? 'Bearer');
+        if (isMcp || oauth && google && path.startsWith('/api/')) response.setHeader('WWW-Authenticate', oauth?.challenge ?? 'Bearer');
+        if (path === '/workspace.json' && google) {
+          json(response, { googleSignIn: true }, 401);
+          return true;
+        }
         throw new HttpError(401, 'Sign in to the workspace');
       }
       if (request.headers['x-workspace-user'] && request.headers['x-workspace-user'] !== user.id) {
         throw new HttpError(401, 'The signed-in account changed');
+      }
+      if (path === '/api/password' && method === 'POST') {
+        if (bearer || !user.mustChangePassword) throw new HttpError(403, 'Password setup requires a first-run browser session');
+        const result = await accounts.changeBootstrapPassword(request, await input(request, 8192));
+        if (!result) throw new HttpError(401, 'Sign in again to continue');
+        response.setHeader('Set-Cookie', accounts.cookie(result.token));
+        json(response, result.user);
+        return true;
+      }
+      if (user.mustChangePassword && !(path === '/api/session' && method === 'GET') &&
+          !(path === '/api/logout' && method === 'POST')) {
+        json(response, { error: 'Change the default password to continue', passwordChangeRequired: true }, 403);
+        return true;
       }
       const api = workspaceApi(vault, user, { accounts, intake });
       const record = recordPath.exec(path);
@@ -76,13 +95,14 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth 
       if (isMcp) await serveMcp(request, response, { api, authorized: true });
       else if (path === '/api/session' && method === 'GET') json(response, { user, mcpEnabled });
       else if (path === '/api/logout' && method === 'POST') {
+        if (bearer) throw new HttpError(403, 'Use a browser session to sign out');
         await accounts.logout(request);
         response.setHeader('Set-Cookie', accounts.cookie());
         json(response, { signedOut: true });
       } else if (path === '/api/users' && method === 'GET') json(response, { users: accounts.members() });
       else if (path === '/api/users' && method === 'POST') {
         if (!user.admin) throw new HttpError(403, 'Administrator access required');
-        json(response, await accounts.create(user, await input(request, 8192)), 201);
+        json(response, await accounts.create(user, await input(request, 8192), Boolean(google)), 201);
       } else if (path === '/api/token' && method === 'POST') {
         if (bearer) throw new HttpError(403, 'Use a browser session to issue a token');
         json(response, await accounts.issueToken(user), 201);
@@ -101,12 +121,14 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth 
         const sources = (note?.links ?? []).map(link => records.find(record => record.id === link)).filter(Boolean);
         const recoveries = note?.editable ? (await vault.recoveries()).filter(item => item.recordId === note.id)
           .map(item => ({ href: '/recovery/' + item.id })) : [];
-        json(response, { user, mcpEnabled, notes, note, sources, records, recoveries, scanError,
+        json(response, { user, mcpEnabled, googleSignIn: Boolean(google), notes, note, sources, records, recoveries, scanError,
           projectedHeads: note && vault.projectedHeads(note.id), folders: await api.folders(), views: accounts.views(user) });
       } else if (path === '/api/folders' && method === 'GET') json(response, { folders: await api.folders() });
       else if (path === '/api/folders' && ['POST', 'DELETE'].includes(method)) {
         const { folder } = z.object({ folder: z.string() }).parse(await input(request, 8192));
         json(response, await (method === 'POST' ? api.createFolder(folder) : api.deleteFolder(folder)));
+      } else if (path === '/api/search' && method === 'GET') {
+        json(response, await api.search(Object.fromEntries(url.searchParams)));
       } else if (path === '/api/records' && method === 'GET') {
         json(response, { records: api.list(kind.optional().parse(url.searchParams.get('kind') ?? undefined)) });
       } else if (['/api/records', '/capture'].includes(path) && method === 'POST') {

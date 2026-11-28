@@ -5,3 +5,16 @@ local-docs/
 .env
 .env.*
 local-vault/
+.workspace-recovery/
+playwright-report/
+blob-report/
+accounts.json
+oauth-keys.json
+oauth*.sqlite*
+mcp-token.txt
+admin-password.txt
+client_secret*.json
+*.pem
+*.key
+*.p12
+*.pfx

@@ -51,7 +51,7 @@ test('standalone library browses nested folders and search, edits multiple block
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.goto(server.origin + note.href);
+  await page.goto(server.origin + note.href + '&layout=original');
   await page.getByRole('heading', { name: 'Garden plan', exact: true }).waitFor();
   await page.getByRole('button', { name: /^Garden 1$/ }).click();
   assert.equal(await page.locator('.record-row').count(), 1);
@@ -99,7 +99,7 @@ test('standalone library browses nested folders and search, edits multiple block
 
   const mobile = await browser.newContext({ ...devices['Pixel 7'], colorScheme: 'dark' });
   const phone = await mobile.newPage();
-  await phone.goto(server.origin + note.href);
+  await phone.goto(server.origin + note.href + '&layout=original');
   await phone.getByRole('heading', { name: 'Garden plan', exact: true }).waitFor();
   assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await phone.getByRole('button', { name: 'Back to notes' }).tap();
@@ -107,6 +107,142 @@ test('standalone library browses nested folders and search, edits multiple block
   await phone.getByRole('button', { name: /^Reference 1$/ }).tap();
   await phone.getByRole('button', { name: /Book list/ }).tap();
   await phone.getByRole('heading', { name: 'Book list', exact: true }).waitFor();
+});
+
+test('the default Split workspace edits the vault, uses Dark and opens links and folders on phones', { timeout: 65_000 }, async t => {
+  const server = await startServer(await configured());
+  t.after(() => server.close());
+  const input = await server.vault.deposit('input', {
+    requestId: 'split-data', title: 'Studio estimate', markdown: 'An original estimate from the supplier.\n'
+  });
+  const note = await server.vault.deposit('knowledge', {
+    requestId: 'split-note', title: 'Studio plan', folder: 'Projects/Studio',
+    markdown: '## Plan\n\nKeep the body bytes.\n', sourceIds: [input.id]
+  });
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ colorScheme: 'light', viewport: { width: 1440, height: 900 } });
+  page.setDefaultTimeout(8000);
+  await page.goto(server.origin + note.href);
+  const theme = page.getByRole('combobox', { name: 'Theme' });
+  assert.equal(await theme.inputValue(), 'dark');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'dark');
+  await theme.selectOption('system');
+  assert.equal(await page.locator('html').getAttribute('data-theme'), 'light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
+  await theme.selectOption('light');
+  await page.reload();
+  assert.equal(await theme.inputValue(), 'light');
+
+  const name = page.getByRole('textbox', { name: 'Name', exact: true });
+  await name.fill('Updated studio plan');
+  await name.press('Tab');
+  await page.getByRole('button', { name: 'Details', exact: true }).click();
+  const desktopDetails = page.getByRole('dialog', { name: 'Record details' });
+  await desktopDetails.getByRole('heading', { name: 'Properties' }).waitFor();
+  await desktopDetails.getByRole('button', { name: 'Pin', exact: true }).click();
+  await desktopDetails.getByRole('button', { name: 'P1', exact: true }).click();
+  await desktopDetails.getByRole('textbox', { name: 'Add tag' }).fill('Build');
+  await desktopDetails.getByRole('textbox', { name: 'Add tag' }).press('Enter');
+  const description = desktopDetails.getByRole('textbox', { name: 'Description' });
+  await description.fill('Autosaved description');
+  await description.press('Tab');
+  const handle = await server.vault.handle(note.id);
+  await eventually(() => {
+    const value = handle.doc().content;
+    return /^---\ntype: Note\ntitle: Updated studio plan\ndescription:/.test(value) &&
+      value.includes('pinned: true') && value.includes('priority: High') && /tags:\n\s+- build/.test(value) &&
+      value.endsWith('## Plan\n\nKeep the body bytes.\n');
+  });
+  await eventually(async () => {
+    const entries = await server.vault.history(note.id, undefined, 0, 50);
+    return ['Name updated', 'Pin updated', 'Priority updated', 'Tags updated', 'Description updated']
+      .every(message => entries.some(entry => entry.message === message));
+  });
+  await desktopDetails.getByRole('button', { name: 'History', exact: true }).click();
+  const history = page.getByRole('dialog', { name: 'Note history' });
+  await history.getByRole('option', { name: /Description updated/ }).waitFor({ state: 'attached' });
+  await history.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.locator('.note-filters summary').click();
+  await page.getByRole('button', { name: 'Pinned only' }).click();
+  assert.equal(await page.locator('.record-row').count(), 1);
+  await page.getByRole('button', { name: 'Close item', exact: true }).click();
+  assert.equal(await page.locator('[data-note-panel]').isVisible(), false);
+  assert.equal(await page.locator('.record-row[aria-current]').count(), 0);
+
+  await page.getByRole('button', { name: /^Studio 1$/ }).click();
+  await page.getByRole('button', { name: 'New folder', exact: true }).click();
+  const folder = page.getByRole('dialog', { name: 'New folder' });
+  assert.equal(await folder.getByRole('combobox', { name: 'Parent folder' }).inputValue(), 'Projects/Studio');
+  await folder.getByLabel('Name', { exact: true }).fill('Drafts');
+  await folder.getByRole('button', { name: 'Create folder' }).click();
+  await folder.waitFor({ state: 'hidden' });
+  assert.ok((await server.vault.folders()).includes('Projects/Studio/Drafts'));
+
+  const phone = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 320, height: 740 } });
+  await phone.goto(server.origin);
+  assert.equal(await phone.locator('[data-note-panel]').isVisible(), false);
+  await phone.getByRole('button', { name: /Updated studio plan/ }).tap();
+  const phoneEditor = phone.getByRole('textbox', { name: 'Visual Markdown editor' });
+  const formatting = phone.getByRole('toolbar', { name: 'Markdown formatting' });
+  await phoneEditor.getByText('Keep the body bytes.', { exact: true }).tap();
+  assert.ok(await phoneEditor.evaluate(node => document.activeElement === node));
+  assert.ok((await formatting.boundingBox()).y > (await phoneEditor.boundingBox()).y);
+  assert.ok(await formatting.evaluate(node => node.scrollWidth <= node.clientWidth));
+  await phone.keyboard.press('Home');
+  await phone.keyboard.press('Shift+End');
+  await formatting.getByRole('button', { name: 'Bold', exact: true }).tap();
+  assert.equal(await phoneEditor.locator('strong').textContent(), 'Keep the body bytes.');
+  await formatting.getByRole('button', { name: 'Undo', exact: true }).tap();
+  await formatting.getByText('More', { exact: true }).tap();
+  await formatting.getByRole('button', { name: 'Redo', exact: true }).waitFor();
+  assert.equal(await phoneEditor.locator('strong').count(), 0);
+  await phone.getByRole('button', { name: 'Open library panel' }).tap();
+  const library = phone.getByRole('dialog', { name: 'Library' });
+  await library.getByRole('button', { name: 'Close library panel' }).tap();
+  const details = phone.getByRole('dialog', { name: 'Record details' });
+  await phone.getByRole('button', { name: 'Details', exact: true }).tap();
+  await details.getByRole('button', { name: 'Data entry · Studio estimate' }).tap();
+  await details.waitFor({ state: 'hidden' });
+  await phone.getByText('An original estimate from the supplier.', { exact: true }).waitFor();
+  assert.equal(await phone.getByRole('button', { name: 'Visual', exact: true }).getAttribute('aria-pressed'), 'true');
+  assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await phone.getByRole('button', { name: 'Details', exact: true }).tap();
+  await details.getByRole('heading', { name: 'Actions' }).waitFor();
+  assert.equal(await details.getByRole('button', { name: 'Actions', exact: true }).count(), 0);
+  const body = details.locator('.dialog-body');
+  const start = (await body.boundingBox()).y;
+  await details.evaluate(node => { node.scrollTop = node.scrollHeight; });
+  assert.ok((await body.boundingBox()).y < start);
+  await details.getByRole('button', { name: 'File as note' }).tap();
+  const draftFields = phone.locator('[data-capture-fields]');
+  await draftFields.getByLabel('Title', { exact: true }).fill('Filed studio estimate');
+  await draftFields.getByLabel('Description', { exact: true }).fill('Checked with supplier');
+  await draftFields.getByLabel('Priority', { exact: true }).selectOption('High');
+  await draftFields.getByLabel('Tags', { exact: true }).fill('quote, studio');
+  await draftFields.getByLabel('Pin note', { exact: true }).check();
+  await phone.getByRole('button', { name: 'Create note', exact: true }).tap();
+  await phone.getByRole('heading', { name: 'Filed studio estimate', exact: true }).waitFor();
+  const filedRecord = server.vault.list('knowledge').find(item => item.title === 'Filed studio estimate');
+  assert.deepEqual(filedRecord.links, [input.id]);
+  const filedMarkdown = (await server.vault.handle(filedRecord.id)).doc().content;
+  assert.match(filedMarkdown, /description: Checked with supplier\npriority: High\ntags:\n\s+- quote\n\s+- studio\npinned: true/);
+
+  await phone.getByRole('button', { name: 'Back to library' }).tap();
+  await phone.getByRole('button', { name: /^Sources 0$/ }).tap();
+  await phone.getByRole('button', { name: '+ Add source', exact: true }).tap();
+  const upload = phone.getByRole('dialog', { name: 'Upload source' });
+  await upload.locator('input[type=file]').setInputFiles({
+    name: 'measurements.txt', mimeType: 'text/plain', buffer: Buffer.from('The studio is 3 metres wide.\n')
+  });
+  await upload.getByRole('button', { name: 'Upload source', exact: true }).tap();
+  await phone.getByRole('button', { name: 'Details', exact: true }).tap();
+  await details.getByRole('button', { name: 'Stage as Data' }).tap();
+  await phone.getByRole('button', { name: 'Create note', exact: true }).tap();
+  await phone.getByRole('heading', { name: 'measurements', exact: true }).waitFor();
+  assert.deepEqual(server.vault.list('input').find(item => item.title === 'measurements')?.links,
+    [server.vault.list('raw').find(item => item.title === 'measurements.txt')?.id]);
 });
 
 test('closed-vault restore preserves folder moves, Raw and Automerge history at stable record IDs', { timeout: 25_000 }, async t => {
@@ -136,8 +272,111 @@ test('closed-vault restore preserves folder moves, Raw and Automerge history at 
   assert.equal(server.vault.get(note.id).href, note.href);
   assert.equal(server.vault.get(note.id).url, note.url);
   assert.equal((await server.vault.handle(note.id)).view(initialHeads).doc().content, 'Quote.\n');
+  assert.ok((await server.vault.history(note.id, undefined, 0, 50))
+    .some(entry => entry.message === 'Folder moved to Reference'));
   assert.match(await readFile(join(server.vault.directories.knowledge, 'Reference', 'filed-quote.md'), 'utf8'), /Revised quote/);
   assert.deepEqual((await server.vault.bytes(raw.id)).bytes, bytes);
+});
+
+test('rebuilt prototypes browse and read through distinct screens and share one working editor', { timeout: 65_000 }, async t => {
+  const server = await startServer(await configured());
+  t.after(() => server.close());
+  const raw = await server.vault.deposit('raw', {
+    requestId: 'prototype-original', name: 'Estimate.txt', bytes: Buffer.from('Original estimate\n')
+  });
+  const note = await server.vault.deposit('knowledge', {
+    requestId: 'prototype-note', title: 'Garden plan', folder: 'Projects/Garden', markdown, sourceIds: [raw.id]
+  });
+  const browser = await chromium.launch({ channel: 'chrome' });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, colorScheme: 'dark' });
+  page.setDefaultTimeout(8000);
+  const url = server.origin + note.href + '&prototype=folders';
+  const title = page.getByRole('heading', { name: 'Garden plan', exact: true });
+  const layout = page.getByLabel('Prototype layout');
+  const theme = page.getByLabel('Color theme');
+  const visibleEditor = page.locator('.tiptap');
+  const formatting = page.getByRole('toolbar', { name: 'Markdown formatting' });
+  const edit = page.getByRole('button', { name: 'Edit', exact: true });
+  const source = page.getByRole('textbox', { name: 'Full Markdown source' });
+
+  await page.goto(url);
+  await title.waitFor();
+  assert.equal(await page.locator('body').getAttribute('data-prototype-theme'), 'dark');
+  const layouts = ['folders', 'timeline', 'workbench', 'catalogue', 'reader'];
+  for (const name of layouts) {
+    await layout.selectOption(name);
+    assert.equal(await page.locator('.folio').getAttribute('data-prototype'), name);
+    assert.equal(await title.isVisible(), true);
+    for (const color of ['light', 'dark']) {
+      await theme.selectOption(color);
+      assert.equal(await visibleEditor.evaluate(node => getComputedStyle(node).colorScheme), color);
+    }
+  }
+  assert.equal(await page.getByRole('searchbox', { name: 'Search notes' }).isVisible(), false);
+  await page.getByRole('button', { name: 'Library', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Library' }).getByRole('searchbox', { name: 'Search notes' }).waitFor();
+  await page.keyboard.press('Escape');
+  assert.equal(await formatting.isVisible(), false);
+  assert.equal(await visibleEditor.getAttribute('contenteditable'), 'false');
+
+  await layout.selectOption('workbench');
+  await page.getByRole('button', { name: 'Markdown', exact: true }).click();
+  assert.equal(await source.evaluate(node => node.readOnly), true);
+  await page.getByRole('heading', { name: 'Live preview' }).waitFor();
+  await edit.click();
+  assert.equal(await source.evaluate(node => node.readOnly), false);
+  const revised = markdown + '\nLayout switching preserves this edit.\n';
+  await source.fill(revised);
+  await visibleEditor.getByText('Layout switching preserves this edit.').waitFor();
+  assert.equal(await visibleEditor.getAttribute('contenteditable'), 'false');
+  await layout.selectOption('timeline');
+  await page.locator('.timeline-feed .timeline-date-label').first().waitFor();
+  assert.equal(await source.inputValue(), revised);
+  await page.getByRole('button', { name: 'Done', exact: true }).click();
+  await page.getByRole('button', { name: 'Visual', exact: true }).click();
+  await visibleEditor.getByText('Layout switching preserves this edit.').waitFor();
+  await eventually(async () => (await (await server.vault.handle(note.id)).doc()).content === revised);
+  await page.getByText('More', { exact: true }).click();
+  await page.getByRole('button', { name: 'Properties', exact: true }).click();
+  await page.getByRole('dialog', { name: 'Note properties' }).waitFor();
+  await page.keyboard.press('Escape');
+  await layout.selectOption('catalogue');
+  await page.getByRole('button', { name: 'Close note' }).click();
+  const catalogue = page.getByRole('main', { name: 'Note catalogue' });
+  await catalogue.getByRole('searchbox').fill('orchard');
+  await catalogue.getByRole('button', { name: /Garden plan/ }).click();
+  await title.waitFor();
+
+  const phone = await browser.newPage({ ...devices['Pixel 7'], viewport: { width: 320, height: 680 } });
+  phone.setDefaultTimeout(8000);
+  await phone.goto(url);
+  await phone.getByRole('heading', { name: 'Garden plan', exact: true }).waitFor();
+  for (const name of layouts) {
+    await phone.getByLabel('Prototype layout').selectOption(name);
+    assert.equal(await phone.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth), true);
+    assert.equal(await phone.locator('.folio > header').evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    if (name === 'workbench' || name === 'reader') {
+      const label = name === 'workbench' ? 'Open note' : 'Library';
+      await phone.getByRole('button', { name: label, exact: true }).tap();
+      const drawer = phone.getByRole('dialog', { name: 'Library' });
+      await drawer.getByRole('searchbox', { name: 'Search notes' }).waitFor();
+      await drawer.getByRole('button', { name: /Garden plan/ }).tap();
+      await drawer.waitFor({ state: 'hidden' });
+    }
+  }
+  await phone.getByRole('link', { name: 'Sources (1)', exact: true }).tap();
+  assert.equal(await phone.getByRole('button', { name: 'Open original' }).evaluate(node => node === document.activeElement), true);
+  await phone.getByLabel('Prototype layout').selectOption('folders');
+  await phone.getByRole('button', { name: 'Back to folders', exact: true }).tap();
+  await phone.getByRole('button', { name: 'Garden 1', exact: true }).tap();
+  await phone.getByRole('button', { name: /Garden plan/ }).tap();
+  await phone.getByRole('button', { name: 'Edit', exact: true }).tap();
+  assert.equal(await phone.getByRole('toolbar', { name: 'Markdown formatting' })
+    .evaluate(node => getComputedStyle(node).position), 'static');
+  await phone.getByLabel('Prototype layout').selectOption('original');
+  await phone.getByRole('heading', { name: 'Garden plan', exact: true }).waitFor();
+  assert.equal(new URL(phone.url()).searchParams.has('prototype'), false);
 });
 
 test('note drafts, autosave, revision restore, themes, properties and in-app moves', { timeout: 75_000 }, async t => {
@@ -150,7 +389,7 @@ test('note drafts, autosave, revision restore, themes, properties and in-app mov
   t.after(() => browser.close());
   const page = await browser.newPage();
   page.setDefaultTimeout(10_000);
-  await page.goto(server.origin);
+  await page.goto(server.origin + '/?layout=original');
   const theme = page.getByRole('combobox', { name: 'Appearance' });
   for (const name of ['current', 'signal', 'studio']) {
     await theme.selectOption(name);

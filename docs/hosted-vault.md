@@ -1,17 +1,36 @@
-# Hosted vault
+# Stalagmite hosted vault
 
 ## Run one local container
 
-Create the four directories below before starting Compose. Make them writable by the image's Node user, UID 1000 on Linux. Put a strong password of at least 12 characters in `local-vault/admin-password.txt` and restrict access to that file. Set `ADMIN_USERNAME` to choose the initial account name. The default is `admin`. The bootstrap password is read only when the account store is first created.
+Create the four directories below before starting Compose. Make them writable by the image's Node user, UID 1000 on Linux.
 
 ```text
 local-vault/
-  admin-password.txt
   notes/
   data/
   source/
   state/
 ```
+
+For a new local vault, Compose reads `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the repository's `.env`. Both default to `admin`. When the initial password is `admin`, sign-in requires setting a password of at least 12 characters before accessing the vault. You can skip that setup screen by setting a strong `ADMIN_PASSWORD` in `.env` before starting a new vault. Public origins require a strong bootstrap password. Restrict access to `.env` and keep it out of version control.
+
+Bootstrap settings apply when the account store is first created. Existing vaults use the password already stored for the account.
+
+### Google sign-in
+
+Create a Google OAuth client of type **Web application** and register the vault's exact `APP_ORIGIN` followed by `/auth/google/callback` as an authorized redirect URI. For the local Docker vault this is `http://127.0.0.1:8765/auth/google/callback`. For a hosted vault use its HTTPS origin. Add these settings to the vault's ignored `.env` and recreate the container.
+
+| Setting | Value |
+| --- | --- |
+| `ADMIN_GOOGLE_EMAIL` | The Google email to assign to the initial vault administrator. For an existing vault this preserves the administrator's account ID, records, and permissions. |
+| `MCP_OAUTH_GOOGLE_CLIENT_ID` and `MCP_OAUTH_GOOGLE_CLIENT_SECRET` | The vault's Google Web application OAuth client credentials. These names match the other MCP services. |
+| `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` | The client ID and secret for clients connecting to the vault's own OAuth issuer. The ID defaults to `workspace-mcp`, and the secret must have at least 32 characters. Set both when connecting an API or MCP client over OAuth. |
+| `MCP_OAUTH_REDIRECT_URI` | The exact registered redirect URI of the API or MCP client. It defaults to the ChatGPT connector callback. |
+| `MCP_ENABLED` | Set to `true` to expose `/mcp`. |
+
+With Google configured, the Notes and OAuth sign-in screens use Google. An administrator can create accounts in **Account** using a Google email and may grant administrator access. The email must be verified and managed by Gmail or Google Workspace. The vault binds successful sign-ins to the Google account's stable subject ID. A pre-existing vault password remains available if Google sign-in is later disabled. Accounts created for Google sign-in use Google to authenticate.
+
+The browser receives a vault session cookie. API and MCP clients use the vault's OAuth authorization-code flow with PKCE and bearer tokens. Request the `vault:use` scope with the vault's `APP_ORIGIN` plus `/mcp` as the resource. The same vault-issued token works for the authenticated HTTP API and MCP. Clients can request `offline_access` with consent and use the resulting refresh token to mint a fresh access token. Google credentials and tokens stay on the sign-in side of the exchange. Manually issued vault API tokens remain supported.
 
 ```sh
 docker compose up -d --build
@@ -19,7 +38,7 @@ docker compose up -d --build
 
 Open `http://127.0.0.1:8765` and sign in. Under **Account**, administrators can create ordinary accounts and additional administrators. User passwords are stored as Argon2id hashes. Browser sessions use opaque, HTTP-only cookies. API tokens are displayed once on creation. Issuing a new API token for an account replaces its previous token.
 
-`VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, `VAULT_STATE`, and `VAULT_ADMIN_SECRET` select host paths. Compose publishes one loopback port by default. For hosted operation set `APP_ORIGIN` to the public HTTPS origin, for example `https://vault.example.org`. Configure the external reverse proxy to preserve that Host header and forward requests to the container. This repository supplies the vault and its HTTP endpoints.
+`VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, and `VAULT_STATE` select host paths. Compose publishes one loopback port by default. For hosted operation set `APP_ORIGIN` to the public HTTPS origin, for example `https://vault.example.org`. Configure the external reverse proxy to preserve that Host header and forward requests to the container. This repository supplies the vault and its HTTP endpoints.
 
 ## Record and account access
 
@@ -41,8 +60,10 @@ The hosted browser stores Automerge documents by account and submits snapshots t
 | HTTP operation | Purpose |
 | --- | --- |
 | `POST /api/login`, `GET /api/session`, `POST /api/logout` | Browser session |
+| `POST /api/password` | Set a new password from a first-run browser session |
 | `GET /api/users`, `POST /api/users`, `POST /api/token` | List vault members, create an account as an administrator, issue a token in a browser session |
 | `GET /api/records`, `POST /api/records`, `GET /api/records/{id}` | List accessible records, create a Note or Data record, or read Markdown and its revision |
+| `GET /api/search?query=...` | Search visible notes by BM25 relevance. Optional `kind` (`knowledge`, `input`, or `raw`), `folder` (including descendants), `offset` and `limit` |
 | `PATCH /api/records/{id}` | Apply Markdown from a revision returned by the read operation |
 | `GET /api/records/{id}/history`, `POST /api/records/{id}/history` | List revisions or restore a revision as a new edit |
 | `POST /api/records/{id}/move`, `PUT /api/records/{id}/share`, `POST /api/records/{id}/link` | Move, set sharing, or link records |
@@ -52,7 +73,9 @@ The hosted browser stores Automerge documents by account and submits snapshots t
 
 Cookie-authenticated writes require the configured request origin. Remote API clients can use an account bearer token. The API and MCP share the same record handlers, authorisation, limits, and idempotency rules. Set `MCP_ENABLED=true` to expose Streamable HTTP at `/mcp`. It stays in the same process and container.
 
-For an OAuth-capable MCP client, also configure `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` before starting the service. Use a random secret of at least 32 characters. Register the same ID and secret with the client. The default registered callback is ChatGPT's connector callback. Set `MCP_OAUTH_REDIRECT_URI` for a different single callback. The server publishes protected-resource and authorisation-server discovery, requires PKCE, and issues resource-scoped OAuth access tokens. See [ChatGPT MCP authentication](https://developers.openai.com/plugins/build/auth).
+The library search bar and MCP `search_notes` call the same search handler. The response contains ranked `results` with record IDs, titles, links and scores, plus `total` before pagination. Search covers titles, folder paths, descriptions, projects, tags and Markdown bodies. Source searches cover filenames. All query terms must match, and the last word can be a prefix from two characters onward. Only records visible to the caller contribute to the ranking. Offline, the library uses the same ranking over its available records and cached text.
+
+The vault publishes protected-resource and authorization-server discovery. In password mode, the optional OAuth flow uses a vault password and its OAuth tokens are scoped to MCP. See [ChatGPT MCP authentication](https://developers.openai.com/plugins/build/auth).
 
 ## Intake
 

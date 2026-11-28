@@ -31,7 +31,7 @@ function readPriority(value) {
   return priorities.find(priority => priority.toLowerCase() === String(value ?? '').trim().toLowerCase()) ?? '';
 }
 
-function readFrontmatter(markdown) {
+export function readFrontmatter(markdown) {
   const match = frontmatter.exec(markdown);
   const opening = /^\uFEFF?---\r?\n/.test(markdown);
   if (opening && (!match || match.index !== 0)) throw new Error('Close the YAML frontmatter before editing properties.');
@@ -58,8 +58,7 @@ export function noteProperties(markdown) {
   }
 }
 
-export function editProperties(markdown, values) {
-  const { match, document } = readFrontmatter(markdown);
+export function updatePropertyFields(document, values) {
   let changed = false;
   for (const [key, , type] of propertyFields) {
     if (values[key] === undefined) continue;
@@ -84,10 +83,18 @@ export function editProperties(markdown, values) {
       changed = true;
     }
   }
-  if (!changed) return markdown;
+  return changed;
+}
+
+export function writeFrontmatter(markdown, { match, document }) {
   const newline = markdown.includes('\r\n') ? '\r\n' : '\n';
   const yaml = document.toString().replaceAll('\n', newline);
   if (match) return match[1] + yaml + match[3] + markdown.slice(match[0].length);
   const bom = markdown.startsWith('\uFEFF') ? '\uFEFF' : '';
   return bom + '---' + newline + yaml + '---' + newline + newline + markdown.slice(bom.length);
+}
+
+export function editProperties(markdown, values) {
+  const frontmatter = readFrontmatter(markdown);
+  return updatePropertyFields(frontmatter.document, values) ? writeFrontmatter(markdown, frontmatter) : markdown;
 }

@@ -110,7 +110,9 @@ test('MCP Raw → Input → Knowledge, stable rename, offline phone edit and ori
   await visual.waitFor();
   assert.equal(await visual.getAttribute('contenteditable'), 'true');
   assert.equal(await page.getByRole('button', { name: 'Edit', exact: true }).count(), 0);
-  await page.getByRole('button', { name: 'Sources', exact: true }).tap();
+  await page.getByRole('button', { name: 'Details', exact: true }).tap();
+  await page.getByRole('dialog', { name: 'Record details' })
+    .getByRole('link', { name: 'Sources', exact: true }).tap();
   await page.getByRole('button', { name: 'Open original' }).tap();
   assert.deepEqual(Buffer.from(await page.getByRole('img', { name: 'My original.png' }).evaluate(async image => {
     await image.decode();
@@ -124,10 +126,11 @@ test('MCP Raw → Input → Knowledge, stable rename, offline phone edit and ori
   assert.equal(await visual.locator('strong').textContent({ timeout: 3_000 }), 'Phone paragraph.');
   await page.getByRole('button', { name: 'Undo', exact: true }).tap();
   assert.equal(await visual.locator('strong').count(), 0);
+  await page.getByText('More', { exact: true }).tap();
   await page.getByRole('button', { name: 'Redo', exact: true }).tap();
   assert.equal(await visual.locator('strong').textContent({ timeout: 3_000 }), 'Phone paragraph.');
   await page.waitForFunction(() => document.querySelector('[data-save-status]').textContent === 'Saved on this device');
-  await page.getByRole('heading', { name: 'One record', exact: true }).first().tap();
+  await page.getByRole('textbox', { name: 'Name', exact: true }).tap();
   const disk = await readFile(renamed, 'utf8');
   await writeFile(renamed, disk.replace('Server paragraph.', 'Server edited directly.'));
   await server.vault.scan();
