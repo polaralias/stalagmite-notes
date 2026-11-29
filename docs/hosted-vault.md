@@ -22,13 +22,18 @@ Create a Google OAuth client of type **Web application** and register the vault'
 
 | Setting | Value |
 | --- | --- |
-| `ADMIN_GOOGLE_EMAIL` | The Google email to assign to the initial vault administrator. For an existing vault this preserves the administrator's account ID, records, and permissions. |
+| `ADMIN_GOOGLE_EMAILS` | Comma-separated Google email addresses that receive administrator access. Each address signs in to its own account. |
+| `ADMIN_GOOGLE_EMAIL` | Legacy option that links the password recovery account to a single Google email. Leave this blank for a separate password recovery account. |
 | `MCP_OAUTH_GOOGLE_CLIENT_ID` and `MCP_OAUTH_GOOGLE_CLIENT_SECRET` | The vault's Google Web application OAuth client credentials. These names match the other MCP services. |
 | `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` | The client ID and secret for clients connecting to the vault's own OAuth issuer. The ID defaults to `workspace-mcp`, and the secret must have at least 32 characters. Set both when connecting an API or MCP client over OAuth. |
 | `MCP_OAUTH_REDIRECT_URI` | The exact registered redirect URI of the API or MCP client. It defaults to the ChatGPT connector callback. |
 | `MCP_ENABLED` | Set to `true` to expose `/mcp`. |
 
-With Google configured, the Notes and OAuth sign-in screens use Google. An administrator can create accounts in **Account** using a Google email and may grant administrator access. The email must be verified and managed by Gmail or Google Workspace. The vault binds successful sign-ins to the Google account's stable subject ID. A pre-existing vault password remains available if Google sign-in is later disabled. Accounts created for Google sign-in use Google to authenticate.
+With Google configured, the Notes and OAuth sign-in screens use Google. The email must be verified and managed by Gmail or Google Workspace. The vault binds successful sign-ins to the Google account's stable subject ID. An administrator can invite other users in **Account**.
+
+When `ADMIN_GOOGLE_EMAILS` is set, listed addresses can sign in without an invitation. After changing the list, recreate the container. Removing an address removes its administrator access from existing sessions and API tokens. Its vault account remains available as a regular member. When the list is absent, the **Administrator** checkbox manages administrator access for invited accounts.
+
+To separate a previously linked Google account from the password recovery account, put its existing Google address in `ADMIN_GOOGLE_EMAILS`, clear `ADMIN_GOOGLE_EMAIL`, and recreate the container. The Google account keeps its ID, records, sharing, saved views, and active Google sessions. The password and original username move to a separate recovery account. Any old password sessions or manually issued API tokens for the original account are revoked. To use the recovery account, temporarily clear the Google email and client settings and recreate the container in password mode.
 
 The browser receives a vault session cookie. API and MCP clients use the vault's OAuth authorization-code flow with PKCE and bearer tokens. Request the `vault:use` scope with the vault's `APP_ORIGIN` plus `/mcp` as the resource. The same vault-issued token works for the authenticated HTTP API and MCP. Clients can request `offline_access` with consent and use the resulting refresh token to mint a fresh access token. Google credentials and tokens stay on the sign-in side of the exchange. Manually issued vault API tokens remain supported.
 
