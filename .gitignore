@@ -4,6 +4,7 @@ test-results/
 local-docs/
 .env
 .env.*
+!.env.example
 local-vault/
 .workspace-recovery/
 playwright-report/

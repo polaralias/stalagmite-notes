@@ -12,38 +12,47 @@ local-vault/
   state/
 ```
 
-For a new local vault, Compose reads `ADMIN_USERNAME` and `ADMIN_PASSWORD` from the repository's `.env`. Both default to `admin`. When the initial password is `admin`, sign-in requires setting a password of at least 12 characters before accessing the vault. You can skip that setup screen by setting a strong `ADMIN_PASSWORD` in `.env` before starting a new vault. Public origins require a strong bootstrap password. Restrict access to `.env` and keep it out of version control.
+Copy [`.env.example`](../.env.example) to `.env` to configure the vault. For a loopback-only vault, `ADMIN_USERNAME` and `ADMIN_PASSWORD` both default to `admin`. The default password must be changed before accessing the vault.
 
-Bootstrap settings apply when the account store is first created. Existing vaults use the password already stored for the account.
+For a public vault, set a strong `ADMIN_PASSWORD` of at least 12 characters before the first start, even if you plan to use Google sign-in. Keep a copy of the password for recovery and restrict access to `.env`. These settings apply when the account store is first created. Editing `ADMIN_PASSWORD` later does not change the stored password.
+
+```sh
+docker compose up -d --build
+```
+
+Open `http://127.0.0.1:8765` for a local vault. Compose publishes a loopback port by default. For a hosted vault, set `APP_ORIGIN` to its public HTTPS origin and configure the reverse proxy to preserve the hostname in the HTTP `Host` header. `VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, and `VAULT_STATE` select the host paths.
 
 ### Google sign-in
 
-Create a Google OAuth client of type **Web application** and register the vault's exact `APP_ORIGIN` followed by `/auth/google/callback` as an authorized redirect URI. For the local Docker vault this is `http://127.0.0.1:8765/auth/google/callback`. For a hosted vault use its HTTPS origin. Add these settings to the vault's ignored `.env` and recreate the container.
+Create a Google OAuth client of type **Web application**. Register the vault's exact `APP_ORIGIN` followed by `/auth/google/callback` as an authorized redirect URI, for example `https://vault.example.org/auth/google/callback` or `http://127.0.0.1:8765/auth/google/callback` for the default local vault. Set the Google client credentials and the allowlist in `.env`, then apply the changes with `docker compose up -d`.
 
 | Setting | Value |
 | --- | --- |
 | `ADMIN_GOOGLE_EMAILS` | Comma-separated Google email addresses that receive administrator access. Each address signs in to its own account. |
 | `ADMIN_GOOGLE_EMAIL` | Legacy option that links the password recovery account to a single Google email. Leave this blank for a separate password recovery account. |
 | `MCP_OAUTH_GOOGLE_CLIENT_ID` and `MCP_OAUTH_GOOGLE_CLIENT_SECRET` | The vault's Google Web application OAuth client credentials. These names match the other MCP services. |
-| `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` | The client ID and secret for clients connecting to the vault's own OAuth issuer. The ID defaults to `workspace-mcp`, and the secret must have at least 32 characters. Set both when connecting an API or MCP client over OAuth. |
-| `MCP_OAUTH_REDIRECT_URI` | The exact registered redirect URI of the API or MCP client. It defaults to the ChatGPT connector callback. |
-| `MCP_ENABLED` | Set to `true` to expose `/mcp`. |
 
-With Google configured, the Notes and OAuth sign-in screens use Google. The email must be verified and managed by Gmail or Google Workspace. The vault binds successful sign-ins to the Google account's stable subject ID. An administrator can invite other users in **Account**.
+Google sign-in requires a verified address managed by Gmail or Google Workspace. The vault binds the address to the Google account's stable subject ID. A Google user can sign in only if an administrator created a vault account for that email or the email is on `ADMIN_GOOGLE_EMAILS`.
 
-When `ADMIN_GOOGLE_EMAILS` is set, listed addresses can sign in without an invitation. After changing the list, recreate the container. Removing an address removes its administrator access from existing sessions and API tokens. Its vault account remains available as a regular member. When the list is absent, the **Administrator** checkbox manages administrator access for invited accounts.
+#### Invite a regular member
 
-To separate a previously linked Google account from the password recovery account, put its existing Google address in `ADMIN_GOOGLE_EMAILS`, clear `ADMIN_GOOGLE_EMAIL`, and recreate the container. The Google account keeps its ID, records, sharing, saved views, and active Google sessions. The password and original username move to a separate recovery account. Any old password sessions or manually issued API tokens for the original account are revoked. To use the recovery account, temporarily clear the Google email and client settings and recreate the container in password mode.
+Sign in as an administrator and open **Account → Create account**. Enter a username and the person's exact Google email address. They can then use **Sign in with Google**. Keep their address out of `ADMIN_GOOGLE_EMAILS` for regular membership. Invitations take effect immediately.
 
-The browser receives a vault session cookie. API and MCP clients use the vault's OAuth authorization-code flow with PKCE and bearer tokens. Request the `vault:use` scope with the vault's `APP_ORIGIN` plus `/mcp` as the resource. The same vault-issued token works for the authenticated HTTP API and MCP. Clients can request `offline_access` with consent and use the resulting refresh token to mint a fresh access token. Google credentials and tokens stay on the sign-in side of the exchange. Manually issued vault API tokens remain supported.
+#### Manage Google administrators
 
-```sh
-docker compose up -d --build
-```
+Set `ADMIN_GOOGLE_EMAILS=owner@example.com,backup-owner@example.com` in `.env` and run `docker compose up -d`. Each allowlisted address has its own account, created on first sign-in if needed. An existing member gains administrator access through their verified Google identity.
 
-Open `http://127.0.0.1:8765` and sign in. Under **Account**, administrators can create ordinary accounts and additional administrators. User passwords are stored as Argon2id hashes. Browser sessions use opaque, HTTP-only cookies. API tokens are displayed once on creation. Issuing a new API token for an account replaces its previous token.
+While the allowlist is configured, it controls administrator access. Keep at least one address on the list when using this mode. Removing an address from the list and applying the change removes that address's administrator access, including from existing sessions and API tokens. Any account already created for that address remains a regular member. In legacy Google mode, with only `ADMIN_GOOGLE_EMAIL` configured, the **Administrator** checkbox controls the role for invited accounts.
 
-`VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, and `VAULT_STATE` select host paths. Compose publishes one loopback port by default. For hosted operation set `APP_ORIGIN` to the public HTTPS origin, for example `https://vault.example.org`. Configure the external reverse proxy to preserve that Host header and forward requests to the container. This repository supplies the vault and its HTTP endpoints.
+#### Separate and use the recovery account
+
+For a new deployment, leave `ADMIN_GOOGLE_EMAIL` blank. To separate an existing recovery account that has already signed in with Google, add its current Google address to `ADMIN_GOOGLE_EMAILS`, clear `ADMIN_GOOGLE_EMAIL`, and run `docker compose up -d`. The Google account keeps its ID, records, sharing, saved views, and active Google sessions. The original username and password move to a separate recovery account. Existing password sessions and manually issued API tokens for the original account are revoked.
+
+Password sign-in is disabled in Google mode. To use the recovery account, work from the Docker host.
+
+1. Save the current Google settings securely. Clear `ADMIN_GOOGLE_EMAILS`, `ADMIN_GOOGLE_EMAIL`, `MCP_OAUTH_GOOGLE_CLIENT_ID`, and `MCP_OAUTH_GOOGLE_CLIENT_SECRET` in `.env`.
+2. Run `docker compose up -d`. Sign in with the recovery username and its stored password.
+3. Sign out when finished. Restore the saved Google settings and run `docker compose up -d` again.
 
 ## Record and account access
 
@@ -61,6 +70,14 @@ App administrators can create accounts. Their role grants account administration
 ## Browser, HTTP API, and MCP
 
 The hosted browser stores Automerge documents by account and submits snapshots through an authenticated, record-scoped HTTP endpoint. The server merges histories and projects the result to disk. The legacy loopback demo still exercises the stock Pushwork comparison; hosted operation disables that unrestricted relay.
+
+| Setting | Value |
+| --- | --- |
+| `MCP_ENABLED` | Set to `true` to expose `/mcp`. |
+| `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` | The client ID and secret for the vault's own OAuth issuer. The ID defaults to `workspace-mcp`, and the secret must have at least 32 characters. |
+| `MCP_OAUTH_REDIRECT_URI` | The exact redirect URI of the API or MCP client. It defaults to the ChatGPT connector callback. |
+
+Browser sessions use opaque, HTTP-only cookies. Manually issued API tokens are displayed once, and issuing a new token replaces the previous one. For vault OAuth, API and MCP clients use authorization code with PKCE. Request `vault:use` with `APP_ORIGIN` plus `/mcp` as the resource. In Google mode, the vault-issued bearer token also works with the authenticated HTTP API. Request `offline_access` with consent to obtain a refresh token.
 
 | HTTP operation | Purpose |
 | --- | --- |
