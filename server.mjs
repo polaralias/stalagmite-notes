@@ -88,6 +88,10 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
   const rawDigest = rawFile && createHash('sha256').update(await readFile(rawFile)).digest('hex');
   const staticFiles = new Map([['/', 'index.html'], ['/sw.js', 'sw.js'], ['/manifest.webmanifest', 'manifest.webmanifest']]);
   for (const size of [192, 512]) staticFiles.set('/icon-' + size + '.png', 'icon-' + size + '.png');
+  for (const size of [32, 192, 512]) {
+    const icon = `stalagmite-${size}.png`;
+    staticFiles.set('/' + icon, icon);
+  }
   let rootUrl;
   let origin;
   let scanError;
