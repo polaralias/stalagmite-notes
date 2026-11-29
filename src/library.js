@@ -1833,7 +1833,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   if (user || split) {
     find('[data-account]').hidden = !user;
     find('[data-new-folder]').hidden = find('[data-draft-folder]').hidden = false;
-    mountHostedControls(container, { user, mcpEnabled: settings.mcpEnabled, googleSignIn: settings.googleSignIn, api,
+    mountHostedControls(container, { user, mcpEnabled: settings.mcpEnabled, googleSignIn: settings.googleSignIn,
+      googleAdminsManaged: settings.googleAdminsManaged, api,
       listFolders: () => settings.folders,
       current: () => ({ record: selected, folder: selectedView.startsWith('folder:') ? selectedView.slice(7) : '',
         draftFolder: folderInput.value }),

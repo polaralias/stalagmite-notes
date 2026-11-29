@@ -9,7 +9,7 @@ async function encodeFile(file) {
   return btoa(binary);
 }
 
-export function mountHostedControls(container, { user, mcpEnabled, googleSignIn, api, listFolders, current,
+export function mountHostedControls(container, { user, mcpEnabled, googleSignIn, googleAdminsManaged, api, listFolders, current,
   refresh, selectSource, selectFolder, selectDraftFolder, flush, signOut }) {
   const controls = document.createElement('div');
   controls.innerHTML = `
@@ -23,7 +23,7 @@ export function mountHostedControls(container, { user, mcpEnabled, googleSignIn,
         <label>Username<input name="username" maxlength="64" required></label>
         ${googleSignIn ? '<label>Google email<input name="googleEmail" type="email" maxlength="254" required></label>' :
           '<label>Initial password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="256" required></label>'}
-        <label class="inline-field"><input name="admin" type="checkbox"> Administrator</label>
+        ${googleAdminsManaged ? '' : '<label class="inline-field"><input name="admin" type="checkbox"> Administrator</label>'}
         <button>Create account</button>
       </form>
       <p role="status" data-status></p>
@@ -82,7 +82,7 @@ export function mountHostedControls(container, { user, mcpEnabled, googleSignIn,
   }
 
   if (user) {
-    account.querySelector('[data-username]').textContent = user.username;
+    account.querySelector('[data-username]').textContent = user.googleEmail ?? user.username;
     userForm.hidden = !user.admin;
     find('[data-account]').addEventListener('click', () => account.showModal());
     account.addEventListener('close', () => {

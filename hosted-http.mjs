@@ -121,7 +121,8 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth,
         const sources = (note?.links ?? []).map(link => records.find(record => record.id === link)).filter(Boolean);
         const recoveries = note?.editable ? (await vault.recoveries()).filter(item => item.recordId === note.id)
           .map(item => ({ href: '/recovery/' + item.id })) : [];
-        json(response, { user, mcpEnabled, googleSignIn: Boolean(google), notes, note, sources, records, recoveries, scanError,
+        json(response, { user, mcpEnabled, googleSignIn: Boolean(google), googleAdminsManaged: accounts.googleAdminsManaged,
+          notes, note, sources, records, recoveries, scanError,
           projectedHeads: note && vault.projectedHeads(note.id), folders: await api.folders(), views: accounts.views(user) });
       } else if (path === '/api/folders' && method === 'GET') json(response, { folders: await api.folders() });
       else if (path === '/api/folders' && ['POST', 'DELETE'].includes(method)) {

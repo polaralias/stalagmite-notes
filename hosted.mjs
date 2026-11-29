@@ -23,21 +23,23 @@ const source = resolve(config('SOURCE_DIR', './local-vault/source'));
 const mounts = [root, notes, data, source];
 if (new Set(mounts).size !== mounts.length) throw new Error('Use distinct state, Notes, Data, and Source directories');
 const adminGoogleEmail = config('ADMIN_GOOGLE_EMAIL');
+const adminGoogleEmails = config('ADMIN_GOOGLE_EMAILS', undefined);
 const googleClientId = config('MCP_OAUTH_GOOGLE_CLIENT_ID');
 const googleClientSecret = config('MCP_OAUTH_GOOGLE_CLIENT_SECRET');
-if ([adminGoogleEmail, googleClientId, googleClientSecret].some(Boolean) &&
-    ![adminGoogleEmail, googleClientId, googleClientSecret].every(Boolean)) {
-  throw new Error('Google sign-in requires ADMIN_GOOGLE_EMAIL, MCP_OAUTH_GOOGLE_CLIENT_ID and MCP_OAUTH_GOOGLE_CLIENT_SECRET');
+const googleAdminConfigured = adminGoogleEmail || adminGoogleEmails;
+if ([googleAdminConfigured, googleClientId, googleClientSecret].some(Boolean) &&
+    ![googleAdminConfigured, googleClientId, googleClientSecret].every(Boolean)) {
+  throw new Error('Google sign-in requires ADMIN_GOOGLE_EMAIL or ADMIN_GOOGLE_EMAILS plus both Google OAuth client settings');
 }
 const accounts = await openAccounts(root, () => {
   const configuredPassword = config('ADMIN_PASSWORD', 'admin');
-  const password = adminGoogleEmail && configuredPassword === 'admin' ? randomUUID() : configuredPassword;
+  const password = googleAdminConfigured && configuredPassword === 'admin' ? randomUUID() : configuredPassword;
   if (password === 'admin' && !['127.0.0.1', 'localhost', '[::1]'].includes(origin.hostname)) {
     throw new Error('Set a strong ADMIN_PASSWORD before bootstrapping a publicly addressed vault');
   }
   return { username: config('ADMIN_USERNAME', 'admin'), password };
-}, origin.protocol === 'https:', { adminGoogleEmail });
-const google = adminGoogleEmail && openGoogleSignIn({ accounts, origin: origin.origin, clientId: googleClientId, clientSecret: googleClientSecret });
+}, origin.protocol === 'https:', { adminGoogleEmail, adminGoogleEmails });
+const google = googleAdminConfigured && openGoogleSignIn({ accounts, origin: origin.origin, clientId: googleClientId, clientSecret: googleClientSecret });
 const mcpEnabled = config('MCP_ENABLED') === 'true';
 const oauthSecret = config('MCP_OAUTH_CLIENT_SECRET');
 const oauth = (mcpEnabled || google) && oauthSecret ? await openMcpOAuth({

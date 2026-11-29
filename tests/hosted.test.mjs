@@ -21,6 +21,59 @@ const password = 'local-fixture-password';
 const secret = 'test-client-secret-at-least-32-characters';
 const staff = { username: 'admin', password };
 
+test('Google allowlist separates recovery credentials and updates roles without changing personal account IDs', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vault-google-admins-'));
+  const ownerEmail = 'owner@gmail.com';
+  const otherEmail = 'second@gmail.com';
+  const owner = { email: ownerEmail, sub: 'owner-subject' };
+  const cookie = ({ token }) => ({ headers: { cookie: 'vault_session=' + token } });
+  const legacy = await openAccounts(directory, staff, false, { adminGoogleEmail: ownerEmail });
+  const oldPasswordSession = await legacy.login(staff, 'test');
+  const ownLogin = await legacy.loginWithGoogle(owner);
+  const oldToken = await legacy.issueToken(ownLogin.user);
+  assert.equal(ownLogin.user.id, legacy.bootstrapId);
+  await legacy.writeViews(ownLogin.user, [{ name: 'Mine' }]);
+
+  const accounts = await openAccounts(directory, staff, false, {
+    adminGoogleEmails: ' OWNER@gmail.com, second@gmail.com '
+  });
+  const personal = accounts.authenticate(cookie(ownLogin), { googleOnly: true });
+  assert.equal(personal.id, ownLogin.user.id);
+  assert.equal(personal.googleEmail, ownerEmail);
+  assert.equal(personal.username, 'owner');
+  assert.equal(personal.admin, true);
+  assert.deepEqual(accounts.views(personal), [{ name: 'Mine' }]);
+  assert.notEqual(accounts.bootstrapId, personal.id);
+  assert.equal(accounts.account(accounts.bootstrapId).username, 'admin');
+  assert.equal(accounts.googlePrincipal(accounts.bootstrapId), undefined);
+  assert.equal(accounts.authenticate(cookie(oldPasswordSession)), undefined);
+  assert.equal(accounts.authenticate({ headers: { authorization: 'Bearer ' + oldToken.token } }), undefined);
+  assert.equal(await accounts.loginWithGoogle({ ...owner, sub: 'imposter' }), undefined);
+  assert.equal(await accounts.loginWithGoogle({ email: 'stranger@gmail.com', sub: 'stranger' }), undefined);
+  const second = await accounts.loginWithGoogle({ email: otherEmail, sub: 'second-subject' });
+  assert.equal(second.user.admin, true);
+  assert.notEqual(second.user.id, personal.id);
+  assert.notEqual(second.user.id, accounts.bootstrapId);
+  assert.throws(() => accounts.create(personal, { username: 'reader', googleEmail: 'reader@gmail.com', admin: true }, true),
+    /managed by ADMIN_GOOGLE_EMAILS/);
+  await accounts.create(personal, { username: 'reader', googleEmail: 'reader@gmail.com' }, true);
+  const reader = await accounts.loginWithGoogle({ email: 'reader@gmail.com', sub: 'reader-subject' });
+  assert.equal(reader.user.admin, false);
+  const apiToken = await accounts.issueToken(personal);
+
+  const changed = await openAccounts(directory, staff, false, { adminGoogleEmails: otherEmail });
+  assert.equal(changed.bootstrapId, accounts.bootstrapId);
+  assert.equal(changed.authenticate(cookie(ownLogin), { googleOnly: true }).admin, false);
+  assert.equal(changed.authenticate({ headers: { authorization: 'Bearer ' + apiToken.token } }).admin, false);
+  assert.equal(changed.googleAccount(accounts.googlePrincipal(personal.id)).admin, false);
+  assert.equal(changed.authenticate(cookie(second), { googleOnly: true }).admin, true);
+  const recovery = await openAccounts(directory, staff, false);
+  const recoveryLogin = await recovery.login(staff, 'test');
+  assert.equal(recoveryLogin.user.id, accounts.bootstrapId);
+  assert.equal(recoveryLogin.user.admin, true);
+  assert.equal(await recovery.login({ ...staff, username: personal.username }, 'test'), undefined);
+});
+
 async function setup(t, { enabled = true, oauth = false, redirectUri, bootstrap = staff, google: upstream } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'hosted-vault-test-'));
   const root = join(tmp, 'state');

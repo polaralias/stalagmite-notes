@@ -17,7 +17,7 @@ Install Docker with Compose. From the `stalagmite-notes` repository root, create
 docker compose up -d --build
 ```
 
-Open [the local vault](http://127.0.0.1:8765). For a fresh local install, sign in as `admin` with the password `admin`. The app requires a password change before you can open the vault. To choose the initial password yourself, set `ADMIN_PASSWORD` in a local `.env` before starting. The defaults bind the vault to loopback and store data under `local-vault/`. [Configuration, Google OAuth, API, MCP, and backups](docs/hosted-vault.md)
+Open [the local vault](http://127.0.0.1:8765). For a fresh local install, sign in as `admin` with the password `admin`. The app requires a password change before you can open the vault. For a configured deployment, copy [`.env.example`](.env.example) to `.env` and set `ADMIN_PASSWORD` before the first start. The defaults bind the vault to loopback and store data under `local-vault/`. [Google sign-in, administrator allowlist, account recovery, API, and MCP](docs/hosted-vault.md)
 
 ## Work with a vault
 

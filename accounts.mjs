@@ -19,14 +19,24 @@ export const newAccount = credentials.extend({ admin: z.boolean().default(false)
 const loginCredentials = credentials.extend({ password: z.string().min(1).max(256) });
 const passwordChange = credentials.pick({ password: true });
 
-const summarize = ({ id, username, admin, mustChangePassword }) => ({
-  id, username, admin, ...(mustChangePassword && { mustChangePassword: true })
-});
-
 export const googleEmail = z.email().trim().toLowerCase().max(254);
 
-export async function openAccounts(directory, bootstrap, secure, { adminGoogleEmail } = {}) {
+function googleUsername(email, users) {
+  const base = email.split('@')[0].replace(/[^a-z0-9_.-]/g, '_').slice(0, 64);
+  const taken = new Set(users.map(user => user.username.toLowerCase()));
+  let username = base;
+  for (let index = 2; taken.has(username); index++) {
+    const suffix = '-' + index;
+    username = base.slice(0, 64 - suffix.length) + suffix;
+  }
+  return username;
+}
+
+export async function openAccounts(directory, bootstrap, secure, { adminGoogleEmail, adminGoogleEmails } = {}) {
   const adminEmail = adminGoogleEmail ? googleEmail.parse(adminGoogleEmail.trim()) : undefined;
+  const adminEmails = adminGoogleEmails === undefined ? undefined : new Set(
+    z.array(googleEmail).nonempty().parse(adminGoogleEmails.split(',').map(email => email.trim()).filter(Boolean))
+  );
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const path = join(directory, 'accounts.json');
   const bytes = await readOptional(path);
@@ -56,13 +66,13 @@ export async function openAccounts(directory, bootstrap, secure, { adminGoogleEm
       if (Object.values(next.users).some(user => user.username.toLowerCase() === username.toLowerCase())) {
         throw new Error('That username already exists');
       }
-      if (email && (email === adminEmail || Object.values(next.users).some(user => user.googleEmail === email))) {
+      if (email && Object.values(next.users).some(user => assignedEmail(user) === email)) {
         throw new Error('That Google email is already assigned');
       }
       const id = randomUUID();
       next.users[id] = { id, username, admin, passwordHash: await hash(password, passwordOptions),
         ...(bootstrapDefault && { mustChangePassword: true }), ...(email && { googleEmail: email }) };
-      return summarize(next.users[id]);
+      return next.users[id];
     });
   }
 
@@ -70,14 +80,43 @@ export async function openAccounts(directory, bootstrap, secure, { adminGoogleEm
     const initial = typeof bootstrap === 'function' ? await bootstrap() : bootstrap;
     await addUser(initial, true, initial?.password === defaultPassword);
   }
-  const bootstrapId = Object.values(state.users).find(user => user.admin)?.id;
-  if (!bootstrapId) throw new Error('The account store must contain an administrator');
+  const initialAdminId = state.bootstrapId ?? Object.values(state.users).find(user => user.admin)?.id;
+  if (!state.users[initialAdminId]?.admin) throw new Error('The account store must contain an administrator');
+  const linkedEmail = state.users[initialAdminId].googleIdentity?.email;
+  if (!adminEmail && adminEmails?.has(linkedEmail)) {
+    await commit(next => {
+      const user = next.users[initialAdminId];
+      const { username, passwordHash, mustChangePassword } = user;
+      const id = randomUUID();
+      next.users[id] = { id, username, admin: true, passwordHash,
+        ...(mustChangePassword && { mustChangePassword: true }) };
+      next.bootstrapId = id;
+      user.username = googleUsername(linkedEmail, Object.values(next.users));
+      user.admin = false;
+      user.googleEmail = linkedEmail;
+      delete user.passwordHash;
+      delete user.mustChangePassword;
+      for (const [key, entry] of Object.entries(next.sessions)) {
+        if (entry.userId === initialAdminId && !entry.google) delete next.sessions[key];
+      }
+      for (const [key, entry] of Object.entries(next.tokens)) {
+        if (entry.userId === initialAdminId) delete next.tokens[key];
+      }
+    });
+  }
+  const bootstrapId = state.bootstrapId ?? initialAdminId;
   if (adminEmail && Object.values(state.users).some(user => user.id !== bootstrapId && user.googleEmail === adminEmail)) {
     throw new Error('ADMIN_GOOGLE_EMAIL is already assigned to another vault account');
   }
   const assignedEmail = user => user.id === bootstrapId ? adminEmail : user.googleEmail;
+  const summarize = user => {
+    const { id, username, mustChangePassword } = user;
+    const email = assignedEmail(user);
+    const admin = adminEmails ? adminEmails.has(email) && user.googleIdentity?.email === email : user.admin;
+    return { id, username, admin, ...(mustChangePassword && { mustChangePassword: true }) };
+  };
   const googleUser = user => user?.googleIdentity?.email && user.googleIdentity.email === assignedEmail(user)
-    ? summarize({ ...user, mustChangePassword: false }) : undefined;
+    ? { ...summarize({ ...user, mustChangePassword: false }), googleEmail: user.googleIdentity.email } : undefined;
 
   function sessionValue(request) {
     return request.headers.cookie?.split(';').map(value => value.trim())
@@ -94,6 +133,7 @@ export async function openAccounts(directory, bootstrap, secure, { adminGoogleEm
 
   return {
     bootstrapId,
+    googleAdminsManaged: Boolean(adminEmails),
     members: () => Object.values(state.users).map(summarize),
     account: id => Object.hasOwn(state.users, id) ? summarize(state.users[id]) : undefined,
     googlePrincipal: id => state.users[id]?.googleIdentity && id + ':' + state.users[id].googleIdentity.sub,
@@ -115,9 +155,15 @@ export async function openAccounts(directory, bootstrap, secure, { adminGoogleEm
       const token = tokenValue();
       return commit(next => {
         const users = Object.values(next.users);
-        const user = users.find(candidate => assignedEmail(candidate) === email);
-        if (!user || users.some(candidate => candidate.id !== user.id && candidate.googleIdentity?.sub === sub)) return;
-        if (user.googleIdentity?.email === email && user.googleIdentity.sub !== sub) return;
+        let user = users.find(candidate => assignedEmail(candidate) === email);
+        if (users.some(candidate => candidate.id !== user?.id && candidate.googleIdentity?.sub === sub)) return;
+        if (user?.googleIdentity?.email === email && user.googleIdentity.sub !== sub) return;
+        if (!user) {
+          if (!adminEmails?.has(email)) return;
+          const id = randomUUID();
+          const username = googleUsername(email, users);
+          user = next.users[id] = { id, username, admin: false, googleEmail: email };
+        }
         user.googleIdentity = { email, sub };
         next.sessions[digest(token)] = { userId: user.id, expires: Date.now() + 7 * day, google: sub };
         return { token, user: googleUser(user) };
@@ -174,10 +220,11 @@ export async function openAccounts(directory, bootstrap, secure, { adminGoogleEm
       if (!user.admin) throw new Error('Administrator access required');
       if (useGoogle) {
         const values = newAccount.omit({ password: true }).extend({ googleEmail }).parse(input);
-        return addUser({ ...values, password: tokenValue() }, values.admin, false, values.googleEmail);
+        if (adminEmails && values.admin) throw new Error('Google administrator roles are managed by ADMIN_GOOGLE_EMAILS');
+        return addUser({ ...values, password: tokenValue() }, values.admin, false, values.googleEmail).then(summarize);
       }
       const values = newAccount.parse(input);
-      return addUser(values, values.admin);
+      return addUser(values, values.admin).then(summarize);
     },
     issueToken(user) {
       const token = tokenValue();
