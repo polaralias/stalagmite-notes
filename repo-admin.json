@@ -14,5 +14,9 @@
   "requiredApprovals": 1,
   "requireCodeOwnerReview": true,
   "requireReviewThreadResolution": true,
-  "organizationAdminBypass": false
+  "organizationAdminBypass": false,
+  "repositoryAdminBypass": true,
+  "requiredStatusChecks": [
+    "verify / release-gate"
+  ]
 }
