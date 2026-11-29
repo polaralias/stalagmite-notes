@@ -1,8 +1,8 @@
 {
   "repoType": "application",
   "license": "Apache-2.0",
-  "summary": "A self-hosted Markdown notebook that turns source files into searchable notes.",
-  "descriptionWip": true,
+  "summary": "Your Markdown notes, on your own server. Install the PWA, write offline, and sync edits across devices with CRDTs. Keep notes private or share them across accounts. Automatically convert PDFs, scans, and other formats to Markdown for reading and reuse.",
+  "descriptionWip": false,
   "enforcePrs": true,
   "releaseProfile": "generic",
   "versionSource": "VERSION",
@@ -14,5 +14,9 @@
   "requiredApprovals": 1,
   "requireCodeOwnerReview": true,
   "requireReviewThreadResolution": true,
-  "organizationAdminBypass": false
+  "organizationAdminBypass": false,
+  "repositoryAdminBypass": true,
+  "requiredStatusChecks": [
+    "verify / release-gate"
+  ]
 }
