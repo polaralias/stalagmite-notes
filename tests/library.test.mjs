@@ -141,14 +141,18 @@ test('the default Split workspace edits the vault, uses Dark and opens links and
   await page.getByRole('button', { name: 'Details', exact: true }).click();
   const desktopDetails = page.getByRole('dialog', { name: 'Record details' });
   await desktopDetails.getByRole('heading', { name: 'Properties' }).waitFor();
+  const handle = await server.vault.handle(note.id);
+  await eventually(() => handle.doc().content.includes('title: Updated studio plan'));
   await desktopDetails.getByRole('button', { name: 'Pin', exact: true }).click();
+  await eventually(() => handle.doc().content.includes('pinned: true'));
   await desktopDetails.getByRole('button', { name: 'P1', exact: true }).click();
+  await eventually(() => handle.doc().content.includes('priority: High'));
   await desktopDetails.getByRole('textbox', { name: 'Add tag' }).fill('Build');
   await desktopDetails.getByRole('textbox', { name: 'Add tag' }).press('Enter');
+  await eventually(() => /tags:\n\s+- build/.test(handle.doc().content));
   const description = desktopDetails.getByRole('textbox', { name: 'Description' });
   await description.fill('Autosaved description');
   await description.press('Tab');
-  const handle = await server.vault.handle(note.id);
   await eventually(() => {
     const value = handle.doc().content;
     return /^---\ntype: Note\ntitle: Updated studio plan\ndescription:/.test(value) &&

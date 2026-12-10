@@ -334,6 +334,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   const fieldsFromMarkdown = markdown => split ? { ...noteProperties(markdown), ...readNoteIdentity(markdown) } : noteProperties(markdown);
   const splitName = split && find('#ti');
   const splitParts = split && labelNode('div', 'split-details');
+  let splitTagForm;
   if (split) find('#mr').prepend(splitParts);
   const inlineProperties = split && labelNode('div', 'split-property-fields');
   const fieldLabels = new Map([...propertyFields.map(([name, label]) => [name, label]),
@@ -421,6 +422,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     if (title && !creating) find('[data-title]').textContent = title;
     if (document.activeElement !== splitName) splitName.value = title ?? '';
     splitName.readOnly = !canEdit;
+    const tagFocused = document.activeElement?.id === 'tg';
     splitParts.replaceChildren();
     const summary = find('#metadata-summary');
     summary.textContent = '';
@@ -506,15 +508,22 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       tags.append(remove);
     }
     if (canEdit) {
-      const form = document.createElement('form');
-      form.innerHTML = '<input id="tg" aria-label="Add tag" placeholder="Add a tag"><button class="b chip">Add</button>';
-      form.addEventListener('submit', event => {
-        event.preventDefault();
-        const tag = form.querySelector('input').value.trim().toLowerCase().replace(/^#/, '').replace(/[\s,]+/g, '-');
-        if (tag) applySplitFields(current => ({ tags: [...new Set([...(current.tags ?? []), tag])].join(', ') }));
-        find('#tg')?.focus();
-      });
-      tags.append(form);
+      if (!splitTagForm) {
+        splitTagForm = document.createElement('form');
+        splitTagForm.innerHTML = '<input id="tg" aria-label="Add tag" placeholder="Add a tag"><button class="b chip">Add</button>';
+        splitTagForm.addEventListener('submit', event => {
+          event.preventDefault();
+          const field = splitTagForm.querySelector('input');
+          const tag = field.value.trim().toLowerCase().replace(/^#/, '').replace(/[\s,]+/g, '-');
+          if (tag) {
+            field.value = '';
+            applySplitFields(current => ({ tags: [...new Set([...(current.tags ?? []), tag])].join(', ') }));
+          }
+          field.focus();
+        });
+      }
+      tags.append(splitTagForm);
+      if (tagFocused) splitTagForm.querySelector('input').focus();
     }
     summary.textContent = [fields.priority ? 'P' + (priorities.indexOf(fields.priority) + 1) : 'No priority',
       fields.pinned ? 'Pinned' : '', fields.tags?.length ? fields.tags.length + (fields.tags.length === 1 ? ' tag' : ' tags') : '']
@@ -541,9 +550,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         const message = Object.keys(updates).map(key => fieldLabels.get(key) ?? key).join(', ');
         if (!await flushNote(message + ' updated')) { status.textContent = 'Could not save properties'; return; }
       }
-      const tagFocused = document.activeElement?.id === 'tg';
       renderSplitDetails();
-      if (tagFocused) find('#tg')?.focus();
       status.textContent = 'Saved on this device';
     }).catch(error => {
       splitName.value = recordTitle(selected);
@@ -945,6 +952,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   }
 
   function renderList() {
+    if (draggedNote) return;
     const folderSelected = selectedView.startsWith('folder:');
     const onNotes = ['all', 'root'].includes(selectedView) || Boolean(split && folderSelected);
     noteActions?.update(selected, creating, onNotes || folderSelected);
@@ -1099,6 +1107,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   }
 
   function renderNavigation() {
+    if (draggedNote) return;
     const views = find('[data-views]');
     const folders = find('[data-folders]');
     views.replaceChildren();
@@ -1469,6 +1478,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     const generation = ++renderId;
     unsubscribe?.();
     unsubscribe = undefined;
+    if (selected?.id !== record.id) splitTagForm?.reset();
     selected = record;
     void noteActions?.updateReview(record);
     handle = undefined;

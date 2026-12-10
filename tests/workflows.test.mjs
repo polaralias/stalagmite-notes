@@ -247,7 +247,14 @@ test('mobile library honours safe-area insets, note actions, and incoming shared
 
   const desktop = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await desktop.goto(origin);
-  await desktop.getByRole('button', { name: /Fixture note/ }).dragTo(desktop.getByRole('button', { name: 'Notes root 0' }));
+  await desktop.getByRole('heading', { name: 'Fixture note', exact: true }).waitFor();
+  await desktop.getByRole('button', { name: /Fixture note/ }).hover();
+  await desktop.mouse.down();
+  const root = desktop.getByRole('button', { name: 'Notes root 0' });
+  await root.hover();
+  await root.hover();
+  await desktop.waitForFunction(() => document.querySelector('.drop-target'));
+  await desktop.mouse.up();
   await eventually(() => vault.get(note.id).folder === '');
   assert.equal(vault.get(note.id).fileName, 'Fixture renamed.md');
 
