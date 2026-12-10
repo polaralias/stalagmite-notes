@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { link, lstat, mkdir, open, readFile, readdir, rename, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 export async function readOptional(file) {
   try {
@@ -96,12 +96,12 @@ export async function recoverPublications(journal, allowedPaths) {
   }
 }
 
-export async function moveFile({ path, destination, journal, recordId, beforeDetach, afterDetach, commit }) {
+export async function moveFile({ path, destination, journal, recordId, context, beforeDetach, afterDetach, commit }) {
   const expected = await readFile(path);
   const transaction = join(journal, randomUUID());
   await mkdir(transaction);
   await durableFile(join(transaction, 'expected'), expected);
-  await saveJson(join(transaction, 'intent.json'), { path, destination, recordId });
+  await saveJson(join(transaction, 'intent.json'), { path, destination, recordId, ...(context && { context }) });
   await beforeDetach?.(path);
   await rename(path, join(transaction, 'previous'));
   await afterDetach?.(path);
@@ -118,7 +118,9 @@ async function finishMove(transaction, { path, destination }, commit, resume = f
     return false;
   }
   let moved = false;
-  const staged = join(transaction, 'move-next');
+  const localStage = contextStage(transaction, destination);
+  const legacyStage = join(transaction, 'move-next');
+  const staged = resume && await readOptional(legacyStage) ? legacyStage : localStage;
   if (resume) {
     const target = await lstat(destination).catch(error => {
       if (error.code !== 'ENOENT') throw error;
@@ -138,7 +140,14 @@ async function finishMove(transaction, { path, destination }, commit, resume = f
     await linkIfAbsent(restore, path);
   }
   await durableFile(join(transaction, 'done'), '');
+  if (staged === localStage) await unlink(staged).catch(error => {
+    if (error.code !== 'ENOENT') throw error;
+  });
   return moved;
+}
+
+function contextStage(transaction, destination) {
+  return join(dirname(destination), '.workspace-move-' + basename(transaction) + '.tmp');
 }
 
 export async function recoverMoves(journal, resolveMove) {

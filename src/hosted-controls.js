@@ -1,6 +1,6 @@
 const maxSource = 32 * 1024 * 1024;
 
-async function encodeFile(file) {
+export async function encodeFile(file) {
   const bytes = new Uint8Array(await file.arrayBuffer());
   let binary = '';
   for (let offset = 0; offset < bytes.length; offset += 32_768) {

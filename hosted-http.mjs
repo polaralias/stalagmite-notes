@@ -34,8 +34,41 @@ async function input(request, limit = maxJson) {
 const recordPath = /^\/api\/records\/([a-f0-9-]{36})(?:\/(move|share|link|restore|snapshot|extract|download|history))?$/;
 const downloadPath = /^\/records\/([a-f0-9-]{36})$/;
 const recoveryPath = /^\/recovery\/([a-f0-9-]{36})$/;
+const featurePath = /^\/api\/records\/([a-f0-9-]{36})\/(rename|delete|restore-deleted|review|extract|images(?:\/[1-9]\d{0,2}(?:\/ocr)?)?|export\/(?:docx|pdf))$/;
 
-export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth, google }) {
+function download(response, file, inline = false) {
+  const filename = encodeURIComponent(file.name ?? 'image' + file.extension).replace(/[!'()*]/g, '%27');
+  response.writeHead(200, { 'Content-Type': file.mime, 'Cache-Control': 'no-store',
+    'Content-Security-Policy': 'sandbox', 'Content-Disposition': inline ? 'inline' : "attachment; filename*=UTF-8''" + filename });
+  response.end(file.bytes);
+}
+
+export async function serveFeatureAction(request, response, path, api, params) {
+  const { method } = request;
+  const match = featurePath.exec(path);
+  if (path === '/api/deleted' && method === 'GET') json(response, { notes: api.deleted() });
+  else if (!match) return false;
+  else {
+    const [, id, action] = match;
+    const [route, value, command] = action.split('/');
+    if (route === 'rename' && method === 'POST') json(response, await api.rename(id, await input(request, 8192)));
+    else if (route === 'delete' && method === 'POST') json(response, await api.deleteNote(id));
+    else if (route === 'restore-deleted' && method === 'POST') json(response, await api.restoreDeleted(id));
+    else if (route === 'review' && method === 'GET') json(response, await api.review(id));
+    else if (route === 'review' && method === 'POST') json(response, await api.markReviewed(id, await input(request, 8192)));
+    else if (route === 'extract' && method === 'POST') json(response, await api.retryIntake(id), 202);
+    else if (route === 'images' && !value && method === 'GET') json(response, { images: api.images(id) });
+    else if (route === 'images' && command === 'ocr' && method === 'POST') json(response, await api.extractImage(id, value));
+    else if (route === 'images' && value && !command && method === 'GET') {
+      download(response, await api.image(id, value, params?.get('note') ?? undefined), true);
+    }
+    else if (route === 'export' && method === 'GET') download(response, await api.export(id, value));
+    else throw new HttpError(405, 'Method not allowed');
+  }
+  return true;
+}
+
+export function hostedHttp({ vault, accounts, origin, mcpEnabled, extractor, oauth, google }) {
   return async (request, response, url, scanError) => {
     const path = url.pathname;
     const method = request.method;
@@ -87,12 +120,13 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth,
         json(response, { error: 'Change the default password to continue', passwordChangeRequired: true }, 403);
         return true;
       }
-      const api = workspaceApi(vault, user, { accounts, intake });
+      const api = workspaceApi(vault, user, { accounts, intake: Boolean(extractor), extractor });
       const record = recordPath.exec(path);
       const id = record?.[1];
       const action = record?.[2];
 
       if (isMcp) await serveMcp(request, response, { api, authorized: true });
+      else if (await serveFeatureAction(request, response, path, api, url.searchParams)) return true;
       else if (path === '/api/session' && method === 'GET') json(response, { user, mcpEnabled });
       else if (path === '/api/logout' && method === 'POST') {
         if (bearer) throw new HttpError(403, 'Use a browser session to sign out');
@@ -177,7 +211,6 @@ export function hostedHttp({ vault, accounts, origin, mcpEnabled, intake, oauth,
       else if (action === 'link' && method === 'POST') {
         json(response, await api.link(id, recordId.parse((await input(request, 8192)).to)));
       } else if (action === 'restore' && method === 'POST') json(response, await api.restore(id));
-      else if (action === 'extract' && method === 'POST') json(response, await api.retryIntake(id), 202);
       else throw new HttpError(404, 'Not found');
     } catch (error) {
       if (!response.headersSent) json(response, {

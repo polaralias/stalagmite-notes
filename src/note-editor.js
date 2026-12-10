@@ -3,8 +3,24 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import { TableKit } from '@tiptap/extension-table';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
+import Image from '@tiptap/extension-image';
 import { EditorState } from '@tiptap/pm/state';
 import { marked } from 'marked';
+import { imagePath } from './render-note.js';
+
+const VaultImage = Image.extend({
+  addOptions() {
+    return { ...this.parent(), noteId: () => undefined };
+  },
+  renderHTML({ HTMLAttributes }) {
+    if (imagePath.test(HTMLAttributes.src)) {
+      const note = this.options.noteId();
+      const src = HTMLAttributes.src + (note ? '?note=' + encodeURIComponent(note) : '');
+      return ['img', { ...HTMLAttributes, src }];
+    }
+    return ['span', { class: 'unavailable-image' }, HTMLAttributes.alt || 'Image unavailable'];
+  }
+});
 
 const editableNodes = [
   'paragraph', 'heading', 'blockquote', 'bulletList', 'orderedList',
@@ -55,12 +71,12 @@ function sourceParts(body) {
   return pieces;
 }
 
-export function createNoteEditor(element, onUpdate, onTransaction) {
+export function createNoteEditor(element, onUpdate, onTransaction, noteId) {
   const editor = new Editor({
     element,
     extensions: [
       StarterKit.configure({ link: { openOnClick: false } }), Markdown, TableKit,
-      TaskList, TaskItem.configure({ nested: true }), SourceKey, PreservedSource
+      TaskList, TaskItem.configure({ nested: true }), VaultImage.configure({ inline: true, noteId }), SourceKey, PreservedSource
     ],
     editorProps: { attributes: { 'aria-label': 'Visual Markdown editor', role: 'textbox', 'aria-multiline': 'true' } },
     onUpdate, onTransaction
@@ -84,10 +100,11 @@ export function createNoteEditor(element, onUpdate, onTransaction) {
         continue;
       }
       let parsed;
-      if (piece.type !== 'opaque' && piece.type !== 'html' && !/<[^>]*>|!\[|\[\[|\]\[[^\]]*\]/.test(piece.raw)) {
+      if (piece.type !== 'opaque' && piece.type !== 'html' && !/<[^>]*>|\[\[|\]\[[^\]]*\]/.test(piece.raw)) {
         try {
           parsed = editor.markdown.parse(piece.raw.trimEnd()).content?.filter(node =>
-            node.type !== 'paragraph' || node.content?.length);
+            node.type !== 'paragraph' || node.content?.length)
+            .map(node => node.type === 'image' ? { type: 'paragraph', content: [node] } : node);
         } catch { /* Keep the original source. */ }
       }
       const node = parsed?.length === 1 && editableNodes.includes(parsed[0].type)
@@ -113,7 +130,7 @@ export function createNoteEditor(element, onUpdate, onTransaction) {
   }
 
   function serialize() {
-    if (prior.size === 0 && editor.state.doc.textContent === '') return original;
+    if (prior.size === 0 && editor.isEmpty) return original;
     const used = new Set();
     let body = '';
     let lastKey;
