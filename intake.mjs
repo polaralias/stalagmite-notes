@@ -5,6 +5,7 @@ import { extname, join } from 'node:path';
 import { promisify } from 'node:util';
 import TurndownService from 'turndown';
 import { digest, MAX_DATA_BYTES, MAX_RAW_BYTES } from './vault.mjs';
+import { imageType, inspectDocx } from './docx-package.mjs';
 
 const run = promisify(execFile);
 const text = new Set(['.txt', '.md', '.markdown', '.csv', '.tsv', '.json', '.log', '.rst']);
@@ -23,7 +24,7 @@ function asText(bytes) {
 
 export function documentExtractor({ tikaJar, ocrLanguage = 'eng' } = {}) {
   if (!/^[a-z0-9_]+(?:\+[a-z0-9_]+)*$/i.test(ocrLanguage)) throw new Error('Invalid OCR language');
-  return async ({ bytes, extension }, signal) => {
+  return async ({ bytes, extension, inspected = false }, signal) => {
     const type = extension.toLowerCase();
     if (text.has(type)) return asText(bytes).trim();
     if (html.has(type)) return htmlToMarkdown.turndown(asText(bytes)).trim();
@@ -36,6 +37,7 @@ export function documentExtractor({ tikaJar, ocrLanguage = 'eng' } = {}) {
     })).stdout.trim();
     const ocr = path => command('tesseract', [path, 'stdout', '-l', ocrLanguage]);
     try {
+      if (type === '.docx' && !inspected) bytes = (await inspectDocx(bytes, signal)).bytes;
       await writeFile(source, bytes, { mode: 0o600 });
       if (images.has(type)) return await ocr(source);
       if (type === '.pdf') {
@@ -56,7 +58,9 @@ export function documentExtractor({ tikaJar, ocrLanguage = 'eng' } = {}) {
       return await command('java', ['-Xmx384m', '-Djava.io.tmpdir=' + scratch, '-jar', tikaJar, '-t', source]);
     } catch (error) {
       if (error.code === 'ENOENT') throw new Error('A required document parser is missing');
-      if (error.code || error.killed) throw new Error('The document parser could not read this file within its limits');
+      if (error.code || error.killed) throw new Error(type === '.docx'
+        ? 'The DOCX parser could not read the Word package. Check its format or save a fresh copy in Word.'
+        : 'The document parser could not read this file within its limits');
       throw error;
     } finally {
       await rm(scratch, { recursive: true, force: true });
@@ -64,7 +68,7 @@ export function documentExtractor({ tikaJar, ocrLanguage = 'eng' } = {}) {
   };
 }
 
-export function startIntake(vault, owner, extractor, { interval = 1000 } = {}) {
+export function startIntake(vault, owner, extractor, { interval = 1000, discoverFiles = true } = {}) {
   const observations = new Map();
   const abort = new AbortController();
   let pending;
@@ -98,17 +102,34 @@ export function startIntake(vault, owner, extractor, { interval = 1000 } = {}) {
   }
 
   async function processOne() {
-    await discover();
+    if (discoverFiles) await discover();
     if (abort.signal.aborted) return;
     const source = vault.list('raw').find(record => record.intake?.status === 'queued');
     if (!source) return;
     try {
-      const markdown = await extractor(await vault.bytes(source.id),
-        AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]));
+      const signal = AbortSignal.any([abort.signal, AbortSignal.timeout(120_000)]);
+      const original = await vault.bytes(source.id);
+      const type = imageType(original.bytes);
+      let item = original;
+      if (original.extension.toLowerCase() === '.docx') {
+        const { bytes, images } = await inspectDocx(original.bytes, signal);
+        await vault.saveSourceImages(source.id, images);
+        item = { ...original, bytes, inspected: true };
+      } else if (type) {
+        const [extension, mime] = type;
+        await vault.saveSourceImages(source.id, [{ extension, mime }]);
+        item = { ...original, extension: '.' + extension };
+      }
+      let markdown = await extractor(item, signal);
+      if (!type) {
+        const images = vault.sourceImages(source.id);
+        if (images.length) markdown = [markdown, ...images.map(image => `![${image.title}](${image.path})`)]
+          .filter(Boolean).join('\n\n');
+      }
       if (!markdown.trim()) throw new Error('No text could be extracted');
       const data = await vault.deposit('input', {
         requestId: 'intake-' + source.id, title: (source.title.slice(0, 165) + ' extraction'),
-        markdown, sourceIds: [source.id]
+        markdown, sourceIds: [source.id], ...(type && { imageOrigin: { sourceId: source.id, image: 1 } })
       }, vault.recordOwner(source.id));
       await vault.updateIntake(source.id, { status: 'complete', dataId: data.id });
     } catch (error) {

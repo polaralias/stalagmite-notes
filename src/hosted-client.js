@@ -44,7 +44,8 @@ export function hostedRepo(repo, user, initial, request = (url, options) => acco
   }
 
   async function synchronize(entry) {
-    if (!navigator.onLine || !records.has(entry.url) || entry.pending) return;
+    if (!navigator.onLine || !records.has(entry.url)) return;
+    if (entry.pending) return entry.pending;
     const record = records.get(entry.url);
     const handle = entry.handle;
     const publish = record.editable && headsKey(handle.heads()) !== entry.known?.heads;
@@ -102,6 +103,13 @@ export function hostedRepo(repo, user, initial, request = (url, options) => acco
     async flush() {
       await repo.flush();
       void tick();
+    },
+    async syncRecord(url) {
+      const entry = tracked.get(url);
+      if (!entry || !navigator.onLine) throw new Error('Connect to the vault to continue.');
+      await entry.pending;
+      await synchronize(entry);
+      if (headsKey(entry.handle.heads()) !== entry.known?.heads) throw new Error('The latest changes have not reached the vault.');
     },
     updateRecords(next) {
       records = new Map(next.map(record => [record.url, record]));

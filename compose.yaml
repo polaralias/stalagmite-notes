@@ -29,3 +29,4 @@ services:
       - "${VAULT_DATA:-./local-vault/data}:/vault/data"
       - "${VAULT_SOURCE:-./local-vault/source}:/vault/source"
       - "${VAULT_STATE:-./local-vault/state}:/vault/state"
+      - "${VAULT_DELETED:-./local-vault/deleted}:/vault/deleted"

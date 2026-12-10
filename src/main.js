@@ -11,6 +11,11 @@ const container = document.querySelector('#app');
 const configKey = 'workspace-config';
 const rawCache = 'workspace-originals-v1';
 const route = new URLSearchParams(location.search);
+const incoming = route.get('incoming-share') ?? sessionStorage.getItem('stalagmite-incoming-share');
+if (incoming) {
+  route.set('incoming-share', incoming);
+  sessionStorage.setItem('stalagmite-incoming-share', incoming);
+}
 
 async function loadSettings() {
   try {

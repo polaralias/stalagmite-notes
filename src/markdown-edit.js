@@ -51,15 +51,18 @@ export function applyMarkdownEdit(document, before, after) {
 export function mergeMarkdownEdit(handle, heads, before, after, recordImport, message) {
   let branchHeads;
   handle.update(current => {
-    const baseline = view(current, decodeHeads(heads));
+    const revisions = decodeHeads(heads);
+    const currentHeads = getHeads(current);
+    const atCurrent = currentHeads.length === revisions.length && currentHeads.every(head => revisions.includes(head));
+    const baseline = atCurrent ? current : view(current, revisions);
     if (baseline.content !== before) throw new Error('The Markdown edit base is unavailable');
-    const branch = change(clone(baseline), message ? { message } : {}, document => {
+    const branch = change(atCurrent ? current : clone(baseline), message ? { message } : {}, document => {
       applyMarkdownEdit(document, before, after);
       recordImport?.(document);
     });
     if (branch.content !== after) throw new Error('The Markdown patch could not be applied without changing other text');
     branchHeads = encodeHeads(getHeads(branch));
-    return merge(current, branch);
+    return atCurrent ? branch : merge(current, branch);
   });
   return branchHeads;
 }

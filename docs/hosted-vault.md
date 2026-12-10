@@ -2,7 +2,7 @@
 
 ## Run one local container
 
-Create the four directories below before starting Compose. Make them writable by the image's Node user, UID 1000 on Linux.
+Create the five directories below before starting Compose. Make them writable by the image's Node user, UID 1000 on Linux. Existing Compose deployments also need the Deleted directory before recreating the container.
 
 ```text
 local-vault/
@@ -10,6 +10,7 @@ local-vault/
   data/
   source/
   state/
+  deleted/
 ```
 
 Copy [`.env.example`](../.env.example) to `.env` to configure the vault. For a loopback-only vault, `ADMIN_USERNAME` and `ADMIN_PASSWORD` both default to `admin`. The default password must be changed before accessing the vault.
@@ -20,7 +21,7 @@ For a public vault, set a strong `ADMIN_PASSWORD` of at least 12 characters befo
 docker compose up -d --build
 ```
 
-Open `http://127.0.0.1:8765` for a local vault. Compose publishes a loopback port by default. For a hosted vault, set `APP_ORIGIN` to its public HTTPS origin and configure the reverse proxy to preserve the hostname in the HTTP `Host` header. `VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, and `VAULT_STATE` select the host paths.
+Open `http://127.0.0.1:8765` for a local vault. Compose publishes a loopback port by default. For a hosted vault, set `APP_ORIGIN` to its public HTTPS origin and configure the reverse proxy to preserve the hostname in the HTTP `Host` header. `VAULT_NOTES`, `VAULT_DATA`, `VAULT_SOURCE`, `VAULT_STATE`, and `VAULT_DELETED` select the host paths. Direct Node deployments can set `DELETED_DIR`, which defaults to `./local-vault/deleted`.
 
 ### Google sign-in
 
@@ -60,12 +61,27 @@ Password sign-in is disabled in Google mode. To use the recovery account, work f
 | --- | --- |
 | Notes | Ordinary Markdown under the Notes mount. Notes start private. The owner controls sharing. Recipients can edit, change tags and priority, restore revisions, and move the same note. **Share with all** includes all accounts in the vault, including accounts added later. |
 | Data | Editable Markdown records under the Data mount. An uploaded extraction is linked to its Source and starts private to the uploader. |
-| Source | Original bytes under the Source mount. App and API access is read-only after filing. Linking a Source or Data record from a shared note keeps its own permissions. |
+| Source | Original bytes under the Source mount. App and API access is read-only after filing. Source and Data links keep their own permissions. An image explicitly embedded by a user with access to that Source can be viewed through the shared note. That access covers the embedded image only. |
 | Folders | Physical directories in Notes. A user sees folders they created and the folders and ancestors of notes they can access. Create a folder from the sidebar or while drafting a note. Any signed-in user can create a folder under a visible parent and delete a visible folder that is empty across the whole vault. |
 | Saved views | Private to the account and available on its other devices. A tag on a shared note participates in the recipient's own views. |
 | State and recovery | Accounts, private saved views, catalogue, and Automerge storage live under State. Recovery journals live under `.workspace-recovery` in Notes and Data so guarded writes can use same-filesystem operations. |
+| Deleted | Owners can restore notes in Deleted for 30 days. The application permanently retains archived files under the Deleted mount. |
 
 App administrators can create accounts. Their role grants account administration and does not grant visibility into other accounts' private records. Host and container administrators can read all mounted files. Stop the container before copying the mounts as a single backup. Revoking sharing removes server access and the online view. A previously downloaded copy or an offline device may still hold earlier content.
+
+### Deleted files and server recovery
+
+Deleting an owned note moves its Markdown file to `local-vault/deleted/recent/<note-id>/<filename>.md`. The note disappears from the library and search, and its owner can find it under **Deleted**. After 30 days the running vault moves the file to `local-vault/deleted/archive/<note-id>/<filename>.md` and removes the entry from **Deleted**. If that move fails, the entry stays available and the vault retries. Archived files have no automatic purge.
+
+Keep the Deleted mount, including its recovery journal, together with Notes, Data, Source, and State in backups. To restore an archived note, stop the active vault before running the recovery command against its mounts. The UUID is the directory name under `deleted/archive/`. Recovery preserves the note ID, links, sharing and history and refuses to overwrite an occupied filename.
+
+```sh
+docker compose stop vault
+docker compose run --rm vault node /app/hosted.mjs --recover-archived <note-id>
+docker compose up -d vault
+```
+
+For a direct Node deployment use `node hosted.mjs --recover-archived <note-id>` with the same environment and mounts while its server is stopped.
 
 ## Browser, HTTP API, and MCP
 
@@ -89,7 +105,12 @@ Browser sessions use opaque, HTTP-only cookies. Manually issued API tokens are d
 | `PATCH /api/records/{id}` | Apply Markdown from a revision returned by the read operation |
 | `GET /api/records/{id}/history`, `POST /api/records/{id}/history` | List revisions or restore a revision as a new edit |
 | `POST /api/records/{id}/move`, `PUT /api/records/{id}/share`, `POST /api/records/{id}/link` | Move, set sharing, or link records |
+| `POST /api/records/{id}/rename` | Rename an owned note file with `{from, name}`. Both filenames include `.md`. |
+| `POST /api/records/{id}/delete`, `GET /api/deleted`, `POST /api/records/{id}/restore-deleted` | Move owned notes into Deleted, list recent deletions, or restore a recent deletion |
+| `GET /api/records/{id}/review`, `POST /api/records/{id}/review` | Read shared review status or explicitly start or renew a review with optional `linkedNoteIds` |
 | `POST /api/sources`, `GET /api/records/{id}/download`, `POST /api/records/{id}/extract` | Upload an original, download accessible content, or retry extraction |
+| `GET /api/records/{id}/images`, `GET /api/records/{id}/images/{index}`, `POST /api/records/{id}/images/{index}/ocr` | List a Source's images, serve an image, or save OCR as separately linked Data. A note viewer can request an embedded image with `?note=<note-id>`. |
+| `GET /api/records/{id}/export/docx`, `GET /api/records/{id}/export/pdf` | Download the rendered note with readable vault images |
 | `GET /api/folders`, `POST /api/folders`, `DELETE /api/folders` | List, create, or remove an empty Notes folder |
 | `GET /api/views`, `POST /api/views`, `DELETE /api/views` | List, save, or remove the caller's views |
 
@@ -104,3 +125,11 @@ The vault publishes protected-resource and authorization-server discovery. In pa
 Upload from **Source**, or drop a finished file into the root of the mounted Source directory. Host-added files belong to the initial admin account. Use a temporary extension during a long copy and rename into place when finished. The queue persists in the catalogue and an extraction creates one linked Data record. Source shows completion or failure and lets the owner retry failed jobs.
 
 Plain text and Markdown are decoded directly. HTML is converted with Turndown. Apache Tika extracts document text from formats including Word, PowerPoint, spreadsheets, OpenDocument, RTF, email, and EPUB. Poppler reads text-based PDFs. Tesseract handles image OCR and scans image-only PDFs after page rasterisation. The image bundles English. Source uploads are capped at 32 MiB, extracted Data at 2 MiB, and image-only PDFs at 20 pages. A PDF with a text layer uses that layer. [Apache Tika CLI](https://tika.apache.org/3.3.3/gettingstarted.html) · [Tesseract input formats](https://github.com/tesseract-ocr/tessdoc/blob/main/InputFormats.md)
+
+DOCX intake validates the package and makes a temporary repair when a recognised embedded image lacks a MIME declaration. The original stays byte-for-byte intact. The Source displays its extracted Markdown and images. Markdown uses standard links such as `![Image 1](/api/records/<source-id>/images/1)`. Embedded DOCX images are available for OCR on demand. Standalone image uploads queue OCR automatically. The **Extract text** action or MCP `extract_source_image_text` creates Data titled **Image 1 from …**, with the Source record and image index in its metadata. Use `list_source_images` to look up the index. Repeated extraction returns the existing Data.
+
+### Sharing, printing and review
+
+On an installed PWA that supports system share targets, **Share to Stalagmite** previews incoming content. Text and URLs open as a draft. Files are uploaded to Source after confirmation. **Share or export** opens the native share sheet when supported and offers copy or download fallbacks. **Print** uses the system print dialog. The Docker image includes Pandoc for Word export and WeasyPrint for PDF export. Install those executables on the server's PATH for direct Node deployment.
+
+Review tracking starts with **Mark reviewed**. The note stores the reviewer's name, timestamp and revision baselines. An edit or unavailable monitored note flags **Needs review**. The status shows which monitored notes changed, the most recent recorded editor where available, and which were unchanged. MCP `get_note_review` reads the status. Call `mark_note_as_reviewed` only when the user explicitly asks to mark a note as reviewed. Supplying `linkedNoteIds` sets the visible dependencies. Omitting it keeps the existing selection.

@@ -15,11 +15,13 @@ import { mountSplitLibrary } from './split-library.js';
 import { pinIcon } from './split-icons.js';
 import { editNoteFrontmatter, readNoteIdentity } from './split-note-frontmatter.js';
 import { rankSearch, searchDocument } from './bm25.js';
+import { mountNoteActions } from './note-actions.js';
+import { openIncomingShare } from './incoming-share.js';
 
 const newDraftKey = 'workspace-new-note';
 const themeKey = 'workspace-theme';
 const themes = ['studio', 'current', 'signal'];
-const labels = { all: 'Notes', knowledge: 'Notes', input: 'Data', raw: 'Source' };
+const labels = { all: 'Notes', root: 'Notes root', knowledge: 'Notes', input: 'Data', raw: 'Source' };
 
 function readDraft(key) {
   try { return JSON.parse(localStorage.getItem(key)); }
@@ -321,6 +323,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   let sourceMode = false;
   const splitRanges = { input: null, raw: null };
   const closedFolders = new Set();
+  let draggedNote;
+  let noteActions;
   let editing = false;
   let savedOnDevice = false;
   const images = new Set();
@@ -337,9 +341,13 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   let propertyWrites = Promise.resolve();
   if (split) {
     const fields = propertyFields.filter(([key]) => key !== 'priority' && key !== 'tags');
+    const fieldMarkup = ([key, label, type]) => '<label><span>' + label + '</span><input name="' + key + '" type="' + type +
+      '" ' + (type === 'number' ? 'step="any"' : 'maxlength="100"') + '></label>';
+    const quotes = fields.filter(([key]) => ['price', 'currency'].includes(key));
     inlineProperties.innerHTML = '<label><span>Description</span><textarea name="description" rows="2"></textarea></label>' +
-      fields.map(([key, label, type]) => '<label><span>' + label + '</span><input name="' + key + '" type="' + type +
-        '" ' + (type === 'number' ? 'step="any"' : 'maxlength="100"') + '></label>').join('') +
+      fields.filter(field => !quotes.includes(field)).map(fieldMarkup).join('') +
+      '<details class="quote-properties"><summary>Quote details</summary><p>Currency is the code for the price, such as GBP.</p>' +
+      quotes.map(fieldMarkup).join('') + '</details>' +
       '<p data-inline-property-status role="status"></p>';
     find('#mr').after(inlineProperties);
     inlineProperties.addEventListener('change', event => {
@@ -392,6 +400,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     find('[data-restore-file]').hidden = Boolean(creating) || selected?.editable === false || selected?.fileStatus !== 'missing';
     find('[data-move]').hidden = Boolean(creating) || !handle || selected?.kind !== 'knowledge' ||
       selected?.editable === false || Boolean(selected?.fileStatus);
+    noteActions?.update(selected, creating, selectedView === 'all' || selectedView === 'root' || selectedView.startsWith('folder:'));
   }
   function currentMarkdown() {
     const markdown = sourceMode ? source.value : serialize();
@@ -602,7 +611,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       const type = { list: 'bulletList', task: 'taskList' }[key] ?? key;
       find('[data-format=' + key + ']').setAttribute('aria-pressed', String(current.isActive(type)));
     }
-  });
+  }, () => selected?.kind === 'knowledge' && !creating ? selected.id : undefined);
 
   function setMode(value) {
     sourceMode = value;
@@ -869,6 +878,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       return record.kind === selectedView && inRange(record, splitRanges[selectedView]);
     }
     if (record.kind !== 'knowledge') return false;
+    if (selectedView === 'root') return !record.folder && noteFilters.matches(properties.get(record.id));
     if (selectedView === 'all') return noteFilters.matches(properties.get(record.id));
     const folder = selectedView.slice('folder:'.length);
     return (record.folder === folder || record.folder?.startsWith(folder + '/')) &&
@@ -936,7 +946,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
 
   function renderList() {
     const folderSelected = selectedView.startsWith('folder:');
-    const onNotes = selectedView === 'all' || Boolean(split && folderSelected);
+    const onNotes = ['all', 'root'].includes(selectedView) || Boolean(split && folderSelected);
+    noteActions?.update(selected, creating, onNotes || folderSelected);
     find('[data-delete-folder]').hidden = (!user && !split) || !folderSelected;
     find('[data-add-data]').hidden = (!user && !split) || selectedView !== 'input';
     find('[data-upload-source]').hidden = (!user && !split) || selectedView !== 'raw';
@@ -989,6 +1000,18 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       const button = labelNode('button', 'record-row');
       button.type = 'button';
       button.dataset.recordId = record.id;
+      if (record.kind === 'knowledge' && record.editable !== false && !record.fileStatus) {
+        button.draggable = true;
+        button.addEventListener('dragstart', event => {
+          draggedNote = record;
+          event.dataTransfer.setData('application/x-stalagmite-note', record.id);
+          event.dataTransfer.effectAllowed = 'move';
+        });
+        button.addEventListener('dragend', () => {
+          draggedNote = undefined;
+          for (const target of container.querySelectorAll('.drop-target')) target.classList.remove('drop-target');
+        });
+      }
       if (record.id === selected?.id) button.setAttribute('aria-current', 'true');
       const top = labelNode('span', 'row-heading');
       if (split && properties.get(record.id)?.pinned) top.insertAdjacentHTML('afterbegin', pinIcon(true));
@@ -1038,7 +1061,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     find('.library-section.folders').hidden = timeView;
     find('.saved-views').hidden = timeView;
     const noteTab = find('[data-views] button');
-    if (selectedView.startsWith('folder:')) noteTab?.setAttribute('aria-current', 'true');
+    if (selectedView === 'root' || selectedView.startsWith('folder:')) noteTab?.setAttribute('aria-current', 'true');
     if (!timeView) return;
     const range = splitRanges[selectedView];
     const dated = all().filter(record => record.kind === selectedView && record.createdAt);
@@ -1093,6 +1116,25 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       }
       if (count !== undefined) button.append(labelNode('span', 'view-count', String(count)));
       if (selectedView === value) button.setAttribute('aria-current', 'true');
+      const destination = value === 'root' ? '' : value.startsWith('folder:') ? value.slice(7) : undefined;
+      if (destination !== undefined) {
+        button.addEventListener('dragover', event => {
+          if (!draggedNote || draggedNote.folder === destination) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'move';
+          button.classList.add('drop-target');
+        });
+        button.addEventListener('dragleave', () => button.classList.remove('drop-target'));
+        button.addEventListener('drop', async event => {
+          button.classList.remove('drop-target');
+          if (!draggedNote) return;
+          event.preventDefault();
+          const record = draggedNote;
+          draggedNote = undefined;
+          try { if (await saveBeforeNavigation()) await moveNote(destination, record); }
+          catch (error) { find('[data-index-status]').textContent = error.message; }
+        });
+      }
       button.addEventListener('click', async () => {
         if (!await saveBeforeNavigation()) return;
         selectedView = value;
@@ -1108,6 +1150,9 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     if (split) find('[data-split-note-count]').textContent = all().filter(record => record.kind === 'knowledge').length;
     add(views, 'input', 'Data', 'inbox', all().filter(record => record.kind === 'input').length);
     add(views, 'raw', split ? 'Sources' : 'Source', 'files', all().filter(record => record.kind === 'raw').length);
+    const total = all().filter(record => record.kind === 'knowledge');
+    add(folders, 'all', 'All', 'layers', total.length);
+    add(folders, 'root', 'Notes root', 'folder', total.filter(record => !record.folder).length);
     const counts = new Map((settings.folders ?? []).filter(Boolean).map(folder => [folder, 0]));
     for (const record of all()) {
       if (record.kind !== 'knowledge' || !record.folder) continue;
@@ -1276,11 +1321,33 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
             display.replaceChildren(preview, download);
           } else {
             display.replaceChildren(download);
-            if (split) download.click();
           }
         }
       });
-      row.append(open);
+      if (split && item.kind === 'raw') {
+        const actions = labelNode('div', 'source-card-actions');
+        if (item.mime?.startsWith('image/') || /\.(pdf|txt|md|csv|log)$/i.test(item.title)) actions.append(open);
+        const download = labelNode('button', 'b', 'Download original');
+        download.type = 'button';
+        download.addEventListener('click', async () => {
+          download.disabled = true;
+          try {
+            const original = rawAdapter(item);
+            if (navigator.onLine) await original.sync();
+            const blob = await original.read();
+            if (!blob) throw new Error('Original unavailable on this device');
+            const url = URL.createObjectURL(blob);
+            images.add(url);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = item.title;
+            link.click();
+          } catch (error) { setStatus(error.message); }
+          finally { download.disabled = false; }
+        });
+        actions.append(download);
+        row.append(actions);
+      } else row.append(open);
       if (split) {
         const card = labelNode('div', 'split-source-card');
         if (item.id === record.id) sourceCard = card;
@@ -1300,7 +1367,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         open.addEventListener('click', () => void select(data, { followLink: Boolean(split) }));
         intake.append(open);
       }
-      if (intakeStatus === 'failed' && record.editable) {
+      if (intakeStatus === 'failed' && record.canExtract) {
         const retry = labelNode('button', split ? 'b' : 'quiet', 'Retry extraction');
         retry.type = 'button';
         retry.addEventListener('click', async () => {
@@ -1311,6 +1378,47 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
         intake.append(retry);
       }
       (sourceCard ?? links).append(intake);
+    }
+    if (record.kind === 'raw' && navigator.onLine) {
+      const imageList = labelNode('section', 'source-image-list');
+      (sourceCard ?? links).append(imageList);
+      void api('/api/records/' + record.id + '/images', 'GET').then(({ images }) => {
+        if (!images.length || !imageList.isConnected) return;
+        imageList.append(labelNode('h3', '', images.length > 1 ? 'Source images' : 'Source image'));
+        for (const image of images) {
+          const row = labelNode('div', 'source-image-card');
+          const preview = document.createElement('img');
+          preview.alt = image.title;
+          preview.src = image.path;
+          preview.loading = 'lazy';
+          row.append(preview, labelNode('strong', '', image.title));
+          const actions = labelNode('div', 'source-card-actions');
+          const status = labelNode('p', 'image-status');
+          status.setAttribute('role', 'status');
+          const control = (label, action) => {
+            const button = labelNode('button', 'b', label);
+            button.type = 'button';
+            button.addEventListener('click', async () => {
+              button.disabled = true;
+              try { await action(); } catch (error) { status.textContent = error.message; }
+              finally { button.disabled = false; }
+            });
+            actions.append(button);
+          };
+          control('Copy path', async () => {
+            await navigator.clipboard.writeText(image.path);
+            status.textContent = 'Copied image path';
+          });
+          if (!image.automatic) control('Extract text', async () => {
+            status.textContent = 'Reading image…';
+            const data = await api(image.path + '/ocr', 'POST');
+            await refresh();
+            if (selected?.id === record.id) await select(data, { followLink: true });
+          });
+          row.append(actions, status);
+          imageList.append(row);
+        }
+      }).catch(() => {});
     }
     for (const item of recovery) {
       const open = labelNode('button', 'quiet recovery-link', 'Recover competing file save');
@@ -1362,6 +1470,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     unsubscribe?.();
     unsubscribe = undefined;
     selected = record;
+    void noteActions?.updateReview(record);
     handle = undefined;
     editing = false;
     savedOnDevice = false;
@@ -1452,6 +1561,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     unsubscribe?.();
     unsubscribe = undefined;
     selected = handle = base = pendingBase = undefined;
+    void noteActions?.updateReview();
     savedOnDevice = false;
     for (const url of images) URL.revokeObjectURL(url);
     images.clear();
@@ -1498,9 +1608,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
       renderNavigation();
       renderList();
       if (currentId && selected?.id === currentId && !creating) {
-        if (user && !nextRecord) {
+        if (!nextRecord) {
           unsubscribe?.();
           selected = handle = undefined;
+          void noteActions?.updateReview();
           renderEditorSession();
           find('[data-note-panel]').hidden = true;
           find('[data-empty]').hidden = false;
@@ -1508,6 +1619,7 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
           return;
         }
         selected = all().find(item => item.id === currentId) ?? selected;
+        void noteActions?.updateReview(selected);
         find('[data-location]').textContent = displayLocation(selected);
         if (sourcesChanged) showSources(selected);
         updateConnection();
@@ -1528,24 +1640,24 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     input.value = folder;
   }
 
-  async function openCapture(fromInput = false, destination, original) {
+  async function openCapture(fromInput = false, destination, original, shared) {
     if (!await saveBeforeNavigation()) return;
     const inputRecord = fromInput && selected?.kind === 'input' ? selected : undefined;
     const upstream = inputRecord || original?.record;
-    const draftKey = draftKeyFor(upstream ? newDraftKey + ':' + upstream.id :
+    const draftKey = draftKeyFor(shared ? newDraftKey + ':shared:' + shared.id : upstream ? newDraftKey + ':' + upstream.id :
       destination === 'input' ? newDraftKey + ':data' : newDraftKey);
     const draft = readDraft(draftKey);
     creating = { draftKey, requestId: draft?.requestId ?? crypto.randomUUID(), sourceId: upstream?.id,
       properties: draft?.properties ?? {},
       returnReader: app.classList.contains('show-note') };
-    titleInput.value = draft?.title ?? (original ? original.record.title.replace(/\.[^.]+$/, '') : inputRecord?.title) ?? '';
+    titleInput.value = draft?.title ?? shared?.title ?? (original ? original.record.title.replace(/\.[^.]+$/, '') : inputRecord?.title) ?? '';
     kindInput.value = destination ?? draft?.kind ?? (!user && !inputRecord && selectedView === 'input' ? 'input' : 'knowledge');
     kindInput.closest('label').hidden = Boolean(user);
     fillFolders(folderInput, draft?.folder ?? (selectedView.startsWith('folder:') ? selectedView.slice(7) : ''));
     find('[data-folder-field]').hidden = kindInput.value !== 'knowledge';
     base = undefined;
     const stagedMarkdown = inputRecord && (handle?.doc().content ?? (split ? source.value : find('[data-record-body]').textContent));
-    source.value = draft?.markdown ?? original?.markdown ?? (stagedMarkdown || '');
+    source.value = draft?.markdown ?? shared?.markdown ?? original?.markdown ?? (stagedMarkdown || '');
     if (split) {
       draftDetails.hidden = kindInput.value !== 'knowledge';
       draftDetails.open = Boolean(inputRecord);
@@ -1568,7 +1680,8 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     renderEditorSession();
     setStatus(draft ? 'Draft saved on this device' : '');
     titleInput.focus();
-    if (upstream) onEdit();
+    if (upstream || shared) onEdit();
+    return true;
   }
 
   async function api(path, method, payload) {
@@ -1658,10 +1771,10 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     moveDialog.showModal();
   });
   find('[data-close-move]').addEventListener('click', () => moveDialog.close());
-  async function moveNote(folder) {
-    const { id, folder: from } = selected;
+  async function moveNote(folder, record = selected) {
+    const { id, folder: from } = record;
     const moved = await postRecord('/move', { id, from, folder });
-    selectedView = moved.folder ? 'folder:' + moved.folder : 'all';
+    selectedView = moved.folder ? 'folder:' + moved.folder : 'root';
     await refresh();
     await select(moved);
     setStatus('Note moved');
@@ -1830,6 +1943,37 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
   }
   window.addEventListener('online', connection);
   window.addEventListener('offline', connection);
+  noteActions = mountNoteActions({
+    container, actions: split ? find('#actions > div') : find('.reader-actions'),
+    libraryActions: split ? find('[data-folders]').parentElement : find('.folio-index'),
+    noticeAnchor: split ? find('#record .hd') : find('.reader-actions'), api, request,
+    flush: async () => {
+      if (!await saveBeforeNavigation()) return false;
+      if (selected?.url && repo.syncRecord) await repo.syncRecord(selected.url);
+      return true;
+    },
+    current: () => ({ record: selected && { ...selected, title: recordTitle(selected) }, markdown: currentMarkdown() }),
+    notes: () => all().filter(record => record.kind === 'knowledge').map(record => ({ ...record, title: recordTitle(record) })),
+    refresh, setStatus,
+    onDeleted: async () => {
+      await closeSplitRecord();
+      await refresh();
+      setStatus('Note moved to Deleted');
+    },
+    onRestored: async record => {
+      await refresh();
+      await select(record);
+      setStatus('Note restored');
+    },
+    onRename: async () => { await refresh(); setStatus('File renamed'); },
+    insertImage(path, alt) {
+      if (sourceMode) {
+        const caption = alt.replace(/[\\\[\]\r\n]/g, ' ');
+        source.setRangeText('\n\n![' + caption + '](' + path + ')\n\n', source.selectionStart, source.selectionEnd, 'end');
+        onEdit();
+      } else editor.chain().focus().setImage({ src: path, alt }).run();
+    }
+  });
   if (user || split) {
     find('[data-account]').hidden = !user;
     find('[data-new-folder]').hidden = find('[data-draft-folder]').hidden = false;
@@ -1870,6 +2014,12 @@ export async function mountLibrary(container, { repo, settings, originalAdapter,
     await select(initial, { navigate: false, mobile: Boolean(requested) });
     renderNavigation();
   }
+  const incoming = route.get('incoming-share');
+  if (incoming) void openIncomingShare({
+    container, id: incoming, api, setStatus,
+    openDraft: (title, markdown) => openCapture(false, 'knowledge', undefined, { id: incoming, title, markdown }),
+    selectSource: async record => { selectedView = 'raw'; await refresh(); await select(record); }
+  }).catch(() => setStatus('Could not open the shared content. Try sharing again.'));
   void warmNotes();
   setInterval(() => void refresh(), 5000);
 }

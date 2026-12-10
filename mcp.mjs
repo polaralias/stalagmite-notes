@@ -2,8 +2,8 @@ import { timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { z } from 'zod';
-import { encodedSource, dataMarkdown, folder, historyPage, kind, markdown, move, noteEdit, recordId as id, requestId,
-  revision, searchInput, sharing, sourceIds, title, workspaceApi } from './workspace-api.mjs';
+import { encodedSource, dataMarkdown, fileRename, folder, historyPage, imageIndex, kind, markdown, move, noteEdit,
+  recordId as id, requestId, review, revision, searchInput, sharing, sourceIds, title, workspaceApi } from './workspace-api.mjs';
 
 const maxEncoded = encodedSource.maxLength;
 
@@ -52,6 +52,22 @@ function buildServer(api) {
   register(server, 'move_note', 'Move a note you can edit to an existing visible folder using its current folder as a precondition.', {
     recordId: id, ...move.shape
   }, ({ recordId, ...args }) => api.move(recordId, args));
+  register(server, 'rename_note_file', 'Rename an owned Markdown file while retaining the same note ID and title.', {
+    recordId: id, ...fileRename.shape
+  }, ({ recordId, ...args }) => api.rename(recordId, args));
+  register(server, 'get_note_review', 'Read the shared review state and changes to readable monitored notes.', {
+    recordId: id
+  }, ({ recordId }) => api.review(recordId));
+  register(server, 'mark_note_as_reviewed',
+    'Starts the shared review lifecycle or records a new review. Use only when the user explicitly asks to mark the note as reviewed. Reading a note does not mark it as reviewed. Pass linkedNoteIds to choose monitored notes, or omit it to keep the existing selection.', {
+      recordId: id, ...review.shape
+    }, ({ recordId, ...args }) => api.markReviewed(recordId, args));
+  register(server, 'list_source_images', 'List embedded images in an accessible Source and their Markdown paths.', {
+    sourceId: id
+  }, async ({ sourceId }) => ({ images: api.images(sourceId) }));
+  register(server, 'extract_source_image_text', 'Run OCR on the selected Source image and save linked Data. Use list_source_images to find its index.', {
+    sourceId: id, image: imageIndex
+  }, ({ sourceId, image }) => api.extractImage(sourceId, image));
   register(server, 'list_folders', 'List Notes folders visible to the caller.', {},
     async () => ({ folders: await api.folders() }));
   register(server, 'create_folder', 'Create a folder below the Notes root or an existing visible folder.', { folder },

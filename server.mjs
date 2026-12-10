@@ -9,8 +9,8 @@ import { NodeFSStorageAdapter } from '@automerge/automerge-repo-storage-nodefs';
 import { WebSocketServer } from 'ws';
 import { serveMcp } from './mcp.mjs';
 import { openVault } from './vault.mjs';
-import { hostedHttp } from './hosted-http.mjs';
-import { startIntake } from './intake.mjs';
+import { hostedHttp, serveFeatureAction } from './hosted-http.mjs';
+import { documentExtractor, startIntake } from './intake.mjs';
 import { z } from 'zod';
 import { workspaceApi } from './workspace-api.mjs';
 
@@ -82,8 +82,10 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
   });
   const vault = workspaceRoot ? await openVault({ ...bridgeOptions, root: workspaceRoot, repo,
     ...(hosted && { defaultOwner: hosted.accounts.bootstrapId, hostPaths: hosted.paths }) }) : undefined;
+  const localExtractor = vault && !hosted ? documentExtractor({ tikaJar: process.env.TIKA_JAR }) : undefined;
+  const localApi = localExtractor && workspaceApi(vault, undefined, { extractor: localExtractor, intake: 'images' });
   const hostedRequest = hosted && hostedHttp({ vault, accounts: hosted.accounts, origin: publicOrigin.origin,
-    mcpEnabled: hosted.mcpEnabled, intake: Boolean(hosted.extractor), oauth: hosted.oauth, google: hosted.google });
+    mcpEnabled: hosted.mcpEnabled, extractor: hosted.extractor, oauth: hosted.oauth, google: hosted.google });
   const rawPath = '/originals/fixture.png';
   const rawDigest = rawFile && createHash('sha256').update(await readFile(rawFile)).digest('hex');
   const staticFiles = new Map([['/', 'index.html'], ['/sw.js', 'sw.js'], ['/manifest.webmanifest', 'manifest.webmanifest']]);
@@ -124,7 +126,15 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
       }
       if (hostedRequest && await hostedRequest(request, response, url, scanError)) return;
       if (!hosted) {
-      if (vault && pathname === '/mcp') return await serveMcp(request, response, { vault, token });
+      if (vault && pathname === '/mcp') return await serveMcp(request, response, { vault, token, api: localApi });
+      if (localApi && pathname.startsWith('/api/') && (request.method === 'GET' || request.headers.origin === origin)) {
+        try { if (await serveFeatureAction(request, response, pathname, localApi, url.searchParams)) return; }
+        catch (error) {
+          response.writeHead(error.status ?? (error.message === 'Record not found' ? 404 : 400),
+            { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          return response.end(JSON.stringify({ error: error.code ? 'The workspace could not complete this operation.' : error.message }));
+        }
+      }
       if (vault && pathname === '/api/search' && request.method === 'GET') {
         return json(response, await workspaceApi(vault).search(Object.fromEntries(url.searchParams)));
       }
@@ -151,7 +161,7 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
           api.createFolder(data.folder) : api.deleteFolder(data.folder));
       }
       if (vault && pathname === '/api/sources' && request.method === 'POST' && request.headers.origin === origin) {
-        return await writeRecord(request, response, data => workspaceApi(vault).upload(data), 201, 48 * 1024 * 1024);
+        return await writeRecord(request, response, data => localApi.upload(data), 201, 48 * 1024 * 1024);
       }
       if (vault && pathname === '/workspace.json') {
         const id = new URL(request.url, origin).searchParams.get('id');
@@ -227,8 +237,8 @@ export async function startServer({ relayDirectory, rawFile, rkeRecord, workspac
   });
   origin = publicOrigin?.origin ?? 'http://127.0.0.1:' + http.address().port;
   const timer = vault && pollMs > 0 ? setInterval(tick, pollMs) : undefined;
-  const intake = hosted?.extractor && startIntake(vault, hosted.accounts.bootstrapId, hosted.extractor,
-    { interval: hosted.intakeInterval });
+  const intake = hosted?.extractor ? startIntake(vault, hosted.accounts.bootstrapId, hosted.extractor,
+    { interval: hosted.intakeInterval }) : localExtractor && startIntake(vault, undefined, localExtractor, { discoverFiles: false });
   tick();
   return {
     origin,

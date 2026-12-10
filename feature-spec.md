@@ -51,6 +51,19 @@ Extract the editor and the controls used by the create and move journeys as part
 
 Input remains a staging destination. Filing a staged record into Knowledge is a separate workflow from moving a filed note. Raw originals remain read-only.
 
+## Note and Source workflows
+
+| Journey | Expected behaviour |
+| --- | --- |
+| Find and file a note | All shows notes in every folder. Notes root shows unfiled notes and accepts drops. Dragging to a folder uses the same guarded move as the folder picker. |
+| Rename or delete an owned note | Rename changes the Markdown filename and retains the ID and title. Confirmed deletion moves the file to the Deleted mount. After 30 days the vault moves it into the archive, with indefinite retention and host recovery. |
+| Use mobile Details and Sources | The app keeps controls within safe-area insets, aligns folder expanders with their rows, and keeps original-file actions compact. Quote details explain the currency used with price. |
+| Receive or share content | A supported installed PWA opens shared text and URLs as a draft and saves shared files to Source after confirmation. A note can be shared through the native chooser, printed, or exported as Word or PDF with its images. |
+| Work with document images | DOCX intake keeps the original and produces Markdown with image references. A missing media content type can be repaired in a temporary copy. Standalone images queue OCR. Embedded images use per-image OCR through the UI, API and MCP, with a separate Data record linked to the Source and image. |
+| Monitor related notes | Explicitly marking a note reviewed starts shared review tracking. The reviewer, timestamp and monitored notes are visible to collaborators. Later revision changes show which monitored notes changed and which stayed current. |
+
+See [the hosted vault guide](docs/hosted-vault.md) for storage paths, the API and MCP contracts, and server recovery.
+
 ## Private pilot and finalisation
 
 The current preview is a loopback demo with disposable data. The private pilot is a persistent, authenticated vault on the intended host. Use a small set of synthetic notes, a physical Android phone, one direct filesystem writer and one MCP caller.
