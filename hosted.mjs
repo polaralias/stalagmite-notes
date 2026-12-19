@@ -52,9 +52,10 @@ const accounts = await openAccounts(root, () => {
 }, origin.protocol === 'https:', { adminGoogleEmail, adminGoogleEmails });
 const google = googleAdminConfigured && openGoogleSignIn({ accounts, origin: origin.origin, clientId: googleClientId, clientSecret: googleClientSecret });
 const mcpEnabled = config('MCP_ENABLED') === 'true';
+const dcr = mcpEnabled && config('MCP_OAUTH_DCR_ENABLED') === 'true';
 const oauthSecret = config('MCP_OAUTH_CLIENT_SECRET');
-const oauth = (mcpEnabled || google) && oauthSecret ? await openMcpOAuth({
-  accounts, google, directory: root, origin: origin.origin,
+const oauth = dcr || (mcpEnabled || google) && oauthSecret ? await openMcpOAuth({
+  accounts, google, dcr, directory: root, origin: origin.origin,
   clientId: config('MCP_OAUTH_CLIENT_ID', 'workspace-mcp'), clientSecret: oauthSecret,
   redirectUri: config('MCP_OAUTH_REDIRECT_URI')
 }) : undefined;

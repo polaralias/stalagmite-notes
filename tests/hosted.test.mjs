@@ -74,7 +74,7 @@ test('Google allowlist separates recovery credentials and updates roles without 
   assert.equal(await recovery.login({ ...staff, username: personal.username }, 'test'), undefined);
 });
 
-async function setup(t, { enabled = true, oauth = false, redirectUri, bootstrap = staff, google: upstream } = {}) {
+async function setup(t, { enabled = true, oauth = false, dcr = false, redirectUri, bootstrap = staff, google: upstream } = {}) {
   const tmp = await mkdtemp(join(tmpdir(), 'hosted-vault-test-'));
   const root = join(tmp, 'state');
   const notes = join(tmp, 'notes');
@@ -87,8 +87,8 @@ async function setup(t, { enabled = true, oauth = false, redirectUri, bootstrap 
   await new Promise(resolve => socket.close(resolve));
   const origin = 'http://127.0.0.1:' + port;
   const google = upstream && openGoogleSignIn({ origin, accounts, clientId: 'google-test', clientSecret: 'google-secret', ...upstream });
-  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, google,
-    clientId: 'vault-test', clientSecret: secret, redirectUri });
+  const oidc = oauth && await openMcpOAuth({ origin, directory: root, accounts, google, dcr,
+    clientId: 'vault-test', clientSecret: dcr ? undefined : secret, redirectUri });
   const server = await startServer({
     workspaceRoot: root, relayDirectory: join(root, 'automerge'), port, pollMs: 80,
     hosted: { origin, accounts, mcpEnabled: enabled, oauth: oidc, google, extractor: documentExtractor(), intakeInterval: 60,
@@ -412,7 +412,7 @@ test('hosted inline editor syncs private notes and pending changes across a relo
   assert.deepEqual(errors, []);
 });
 
-test('Google sign-in links vault users and issues one OAuth credential for API and MCP', { timeout: 45_000 }, async t => {
+test('Google sign-in supports discovery, dynamic registration and one OAuth credential for API and MCP', { timeout: 45_000 }, async t => {
   const email = 'owner@gmail.com';
   const { publicKey, privateKey } = await generateKeyPair('RS256');
   const keys = createLocalJWKSet({ keys: [await exportJWK(publicKey)] });
@@ -447,7 +447,7 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
   t.after(() => new Promise(resolve => upstream.close(resolve)));
   const upstreamOrigin = 'http://localhost:' + upstream.address().port;
   const callback = await oauthCallback(t);
-  const server = await setup(t, { oauth: true, redirectUri: callback,
+  const server = await setup(t, { oauth: true, dcr: true, redirectUri: callback,
     google: { email, keys, fetchToken, authorizationEndpoint: upstreamOrigin + '/authorize' },
     bootstrap: { username: 'admin', password: 'admin' } });
   const browser = await chromium.launch({ channel: 'chrome' });
@@ -500,25 +500,48 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
   await provider(agentPage, { email: 'reader@gmail.com', sub: 'reader-identity' });
   const verifier = 'a'.repeat(43);
   const resource = server.origin + '/mcp';
-  const params = new URLSearchParams({ client_id: 'vault-test', response_type: 'code', redirect_uri: callback,
-    code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
-    scope: 'vault:use offline_access', resource, state: 'test-state', prompt: 'consent' });
   const unauthorized = await fetch(resource, { method: 'POST' });
   assert.equal(unauthorized.status, 401);
-  assert.match(unauthorized.headers.get('www-authenticate'), /resource_metadata/);
+  const challenge = unauthorized.headers.get('www-authenticate');
+  assert.match(challenge, /scope="vault:use"/);
+  const metadata = await (await fetch(challenge.match(/resource_metadata="([^"]+)"/)[1])).json();
+  assert.equal(metadata.resource, resource);
+  assert.deepEqual(metadata.authorization_servers, [server.origin]);
+  const issuer = await (await fetch(server.origin + '/.well-known/oauth-authorization-server')).json();
+  assert.equal(issuer.issuer, server.origin);
+  assert.equal(issuer.authorization_response_iss_parameter_supported, true);
+  assert.deepEqual(issuer.code_challenge_methods_supported, ['S256']);
+  assert.ok(issuer.token_endpoint_auth_methods_supported.includes('none'));
+  const register = redirect_uri => fetch(issuer.registration_endpoint, { method: 'POST',
+    headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      redirect_uris: [redirect_uri], grant_types: ['authorization_code', 'refresh_token'],
+      response_types: ['code'], token_endpoint_auth_method: 'none'
+    }) });
+  const rejected = await register('https://elsewhere.example/callback');
+  assert.equal(rejected.status, 400);
+  const registered = await register(callback);
+  const client = await registered.json();
+  assert.equal(registered.status, 201, client.error_description);
+  assert.ok(client.client_id);
+  assert.equal(client.client_secret, undefined);
+  const params = new URLSearchParams({ client_id: client.client_id, response_type: 'code', redirect_uri: callback,
+    code_challenge_method: 'S256', code_challenge: createHash('sha256').update(verifier).digest('base64url'),
+    scope: 'openid vault:use', resource, state: 'test-state' });
   await agentPage.goto(server.origin + '/oauth/authorize?' + params);
   await agentPage.getByRole('button', { name: 'Sign in with Google' }).click();
   await agentPage.getByRole('button', { name: 'Continue with your vault account' }).click().catch(async error => {
     throw new Error('Agent sign-in failed: ' + JSON.stringify(agentSteps) + ' ' +
       (await agentPage.locator('body').innerText()).slice(0, 300), { cause: error });
   });
+  await agentPage.getByText(/renew access for up to one year/).waitFor();
   await agentPage.getByRole('button', { name: 'Allow', exact: true }).click();
   await agentPage.waitForURL(url => url.origin + url.pathname === callback);
   const code = new URL(agentPage.url()).searchParams.get('code');
   assert.ok(code);
+  assert.equal(new URL(agentPage.url()).searchParams.get('iss'), issuer.issuer);
   const exchange = async args => {
     const response = await fetch(server.origin + '/oauth/token', { method: 'POST', body: new URLSearchParams({
-      client_id: 'vault-test', client_secret: secret, resource, ...args }) });
+      client_id: client.client_id, resource, ...args }) });
     const result = await response.json();
     assert.equal(response.status, 200, result.error_description);
     return result;
@@ -527,6 +550,8 @@ test('Google sign-in links vault users and issues one OAuth credential for API a
   assert.ok(initial.refresh_token);
   const refreshed = await exchange({ grant_type: 'refresh_token', refresh_token: initial.refresh_token });
   assert.notEqual(refreshed.access_token, initial.access_token);
+  assert.ok(refreshed.refresh_token);
+  assert.notEqual(refreshed.refresh_token, initial.refresh_token);
   const apiSession = await server.call('/api/session', { token: refreshed.access_token });
   assert.equal(apiSession.status, 200);
   assert.equal(apiSession.body.user.username, 'reader');

@@ -90,10 +90,11 @@ The hosted browser stores Automerge documents by account and submits snapshots t
 | Setting | Value |
 | --- | --- |
 | `MCP_ENABLED` | Set to `true` to expose `/mcp`. |
+| `MCP_OAUTH_DCR_ENABLED` | Set to `true` with `MCP_ENABLED=true` to publish OAuth discovery and allow dynamic client registration. No predefined client secret is needed. |
 | `MCP_OAUTH_CLIENT_ID` and `MCP_OAUTH_CLIENT_SECRET` | The client ID and secret for the vault's own OAuth issuer. The ID defaults to `workspace-mcp`, and the secret must have at least 32 characters. |
 | `MCP_OAUTH_REDIRECT_URI` | The exact redirect URI of the API or MCP client. It defaults to the ChatGPT connector callback. |
 
-Browser sessions use opaque, HTTP-only cookies. Manually issued API tokens are displayed once, and issuing a new token replaces the previous one. For vault OAuth, API and MCP clients use authorization code with PKCE. Request `vault:use` with `APP_ORIGIN` plus `/mcp` as the resource. In Google mode, the vault-issued bearer token also works with the authenticated HTTP API. Request `offline_access` with consent to obtain a refresh token.
+Browser sessions use opaque, HTTP-only cookies. Manually issued API tokens are displayed once, and issuing a new token replaces the previous one. For vault OAuth, API and MCP clients use authorization code with PKCE. Request `vault:use` with `APP_ORIGIN` plus `/mcp` as the resource. In Google mode, the vault-issued bearer token also works with the authenticated HTTP API. The MCP authorization-code flow requests offline access and shows explicit consent. A client registered for the refresh-token grant can renew its one-hour access token for up to one year from the underlying grant. Public clients receive a rotated refresh token after each exchange.
 
 | HTTP operation | Purpose |
 | --- | --- |
@@ -118,7 +119,7 @@ Cookie-authenticated writes require the configured request origin. Remote API cl
 
 The library search bar and MCP `search_notes` call the same search handler. The response contains ranked `results` with record IDs, titles, links and scores, plus `total` before pagination. Search covers titles, folder paths, descriptions, projects, tags and Markdown bodies. Source searches cover filenames. All query terms must match, and the last word can be a prefix from two characters onward. Only records visible to the caller contribute to the ranking. Offline, the library uses the same ranking over its available records and cached text.
 
-The vault publishes protected-resource and authorization-server discovery. In password mode, the optional OAuth flow uses a vault password and its OAuth tokens are scoped to MCP. See [ChatGPT MCP authentication](https://developers.openai.com/plugins/build/auth).
+When OAuth is enabled, the vault advertises discovery on the MCP authentication challenge and serves the resource and authorization-server metadata. For ChatGPT, add the vault's HTTPS `/mcp` URL, select OAuth, and use dynamic registration. Registration accepts the standard ChatGPT callback and the exact `MCP_OAUTH_REDIRECT_URI` if configured. Registration creates a client, and the user still signs in and consents before the client gets vault access. In password mode, OAuth tokens are scoped to MCP. [ChatGPT MCP authentication](https://developers.openai.com/plugins/build/auth)
 
 ## Intake
 

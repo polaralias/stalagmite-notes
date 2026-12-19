@@ -5,6 +5,7 @@ import { Provider, errors, interactionPolicy } from 'oidc-provider';
 import { createFile, readOptional } from './guarded-file.mjs';
 
 const scope = 'vault:use';
+const offlineLifetime = 365 * 86400;
 const keysDigest = value => createHash('sha256').update(value).digest('hex');
 const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
 
@@ -35,8 +36,10 @@ function adapterFor(db) {
   };
 }
 
-export async function openMcpOAuth({ origin, directory, accounts, clientId, clientSecret, redirectUri = callback, google }) {
-  if (!clientId || !clientSecret || clientSecret.length < 32) throw new Error('OAuth requires a client ID and a secret of at least 32 characters');
+export async function openMcpOAuth({ origin, directory, accounts, clientId, clientSecret, redirectUri = callback, google, dcr = false }) {
+  if ((!dcr || clientSecret) && (!clientId || !clientSecret || clientSecret.length < 32)) {
+    throw new Error('A predefined OAuth client requires a client ID and a secret of at least 32 characters');
+  }
   const path = join(directory, 'oauth-keys.json');
   const existing = await readOptional(path);
   const keys = existing ? JSON.parse(existing) : {
@@ -48,9 +51,11 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
   const db = new DatabaseSync(join(directory, google ? 'oauth-google.sqlite' : 'oauth.sqlite'));
   const resource = origin + '/mcp';
   const secure = origin.startsWith('https:');
-  const redirectOrigin = new URL(redirectUri).origin;
+  const allowedRedirects = new Set([callback, redirectUri]);
+  const redirectOrigins = [...new Set([...allowedRedirects].map(url => new URL(url).origin))].join(' ');
+  const authMethods = dcr ? ['none', 'client_secret_basic', 'client_secret_post'] : ['client_secret_post'];
   const htmlHeaders = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'same-origin',
-    'Content-Security-Policy': "default-src 'none'; form-action 'self' " + redirectOrigin + (google ? ' ' + google.authorizationOrigin : '') +
+    'Content-Security-Policy': "default-src 'none'; form-action 'self' " + redirectOrigins + (google ? ' ' + google.authorizationOrigin : '') +
       "; frame-ancestors 'none'; base-uri 'none'" };
   const policy = interactionPolicy.base();
   if (google) {
@@ -62,16 +67,37 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
   const accountFor = id => google ? accounts.googleAccount(id) : accounts.account(id);
   const provider = new Provider(origin, {
     adapter: adapterFor(db), jwks: keys.jwks, cookies: { keys: keys.cookies },
-    ttl: { Interaction: 600, Session: 7 * 86400, Grant: 30 * 86400 },
-    clients: [{
+    ttl: {
+      Interaction: 600,
+      Session: 7 * 86400,
+      Grant: offlineLifetime,
+      RefreshToken: (ctx, token) => {
+        const { Grant, RotatedRefreshToken } = ctx.oidc.entities;
+        const remaining = Math.min(Grant.remainingTTL, RotatedRefreshToken?.remainingTTL ?? offlineLifetime);
+        if (RotatedRefreshToken) token.exp = Math.min(Grant.exp, RotatedRefreshToken.exp);
+        return remaining;
+      }
+    },
+    clients: clientSecret ? [{
       client_id: clientId, client_secret: clientSecret, redirect_uris: [redirectUri],
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
       token_endpoint_auth_method: 'client_secret_post', client_name: 'Stalagmite MCP'
-    }],
-    routes: { authorization: '/oauth/authorize', token: '/oauth/token', jwks: '/oauth/jwks' },
+    }] : [],
+    clientAuthMethods: authMethods,
+    responseTypes: ['code'],
+    extraClientMetadata: dcr ? {
+      properties: ['redirect_uris'],
+      validator(_ctx, _property, uris) {
+        if (!uris?.length || uris.some(uri => !allowedRedirects.has(uri))) {
+          throw new errors.InvalidClientMetadata('The redirect URI is not allowed');
+        }
+      }
+    } : undefined,
+    routes: { authorization: '/oauth/authorize', token: '/oauth/token', jwks: '/oauth/jwks', registration: '/oauth/register' },
     pkce: { required: () => true },
     features: {
       devInteractions: { enabled: false },
+      registration: { enabled: dcr, issueRegistrationAccessToken: false },
       resourceIndicators: {
         enabled: true, defaultResource: () => resource, useGrantedResource: () => true,
         getResourceServerInfo: (_ctx, indicated) => {
@@ -100,7 +126,10 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
           ? '<button>' + (googleUser ? 'Continue with your vault account' : 'Sign in with Google') + '</button>'
           : '<label>Username <input name="username" autocomplete="username" required></label>' +
           '<label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button>' :
-          '<p>Allow this MCP client to read and change records your account can access?</p><button>Allow</button> ' +
+          '<p>Allow this MCP client to read and change records your account can access?</p>' +
+          (details.params.scope?.split(' ').includes('offline_access')
+            ? '<p>This connection can renew access for up to one year while you are signed out.</p>' : '') +
+          '<button>Allow</button> ' +
           '<button name="deny" value="1">Deny</button>';
         response.writeHead(200, htmlHeaders);
         response.end('<!doctype html><html lang="en"><title>Connect Stalagmite</title><h1>Connect Stalagmite</h1>' +
@@ -157,7 +186,7 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
     response.end(JSON.stringify(data));
   }
   return {
-    challenge: 'Bearer resource_metadata="' + metadata + '"',
+    challenge: 'Bearer resource_metadata="' + metadata + '", scope="' + scope + '"',
     async handle(request, response, url) {
       if (secure) {
         request.headers['x-forwarded-host'] = new URL(origin).host;
@@ -169,12 +198,29 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
       } else if (request.method === 'GET' && url.pathname === '/.well-known/oauth-authorization-server') {
         sendMetadata(response, {
           issuer: origin, authorization_endpoint: origin + '/oauth/authorize', token_endpoint: origin + '/oauth/token',
+          authorization_response_iss_parameter_supported: true,
+          ...(dcr && { registration_endpoint: origin + '/oauth/register' }),
           response_types_supported: ['code'], code_challenge_methods_supported: ['S256'],
           grant_types_supported: ['authorization_code', 'refresh_token'],
-          token_endpoint_auth_methods_supported: ['client_secret_post'], scopes_supported: [scope, 'offline_access']
+          token_endpoint_auth_methods_supported: authMethods, scopes_supported: [scope, 'offline_access']
         });
       } else if (/^\/oauth\/(authorize(?:\/[\w-]+)?|token|jwks)$/.test(url.pathname) ||
+          dcr && url.pathname === '/oauth/register' ||
           url.pathname === '/.well-known/openid-configuration') {
+        if (request.method === 'GET' && url.pathname === '/oauth/authorize') {
+          const params = url.searchParams;
+          const scopes = params.get('scope')?.split(/\s+/).filter(Boolean) ?? [];
+          const prompts = params.get('prompt')?.split(/\s+/).filter(Boolean) ?? [];
+          // The MCP consent screen explicitly grants offline access. Some clients
+          // request only the resource scope, so make this consent part of linking.
+          if (params.get('response_type') === 'code' && scopes.includes(scope) &&
+              allowedRedirects.has(params.get('redirect_uri')) && !prompts.includes('none') &&
+              params.getAll('scope').length === 1 && params.getAll('prompt').length <= 1) {
+            params.set('scope', [...new Set([...scopes, 'offline_access'])].join(' '));
+            params.set('prompt', [...new Set([...prompts, 'consent'])].join(' '));
+            request.url = url.pathname + url.search;
+          }
+        }
         await handleProvider(request, response);
       } else return false;
       return true;
