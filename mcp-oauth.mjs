@@ -71,13 +71,9 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
       Interaction: 600,
       Session: 7 * 86400,
       Grant: offlineLifetime,
-      RefreshToken: (ctx, token) => {
-        const { Grant, RotatedRefreshToken } = ctx.oidc.entities;
-        const remaining = Math.min(Grant.remainingTTL, RotatedRefreshToken?.remainingTTL ?? offlineLifetime);
-        if (RotatedRefreshToken) token.exp = Math.min(Grant.exp, RotatedRefreshToken.exp);
-        return remaining;
-      }
+      RefreshToken: offlineLifetime
     },
+    rotateRefreshToken: true,
     clients: clientSecret ? [{
       client_id: clientId, client_secret: clientSecret, redirect_uris: [redirectUri],
       grant_types: ['authorization_code', 'refresh_token'], response_types: ['code'],
@@ -112,6 +108,15 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
       return user && !user.mustChangePassword ? { accountId: id, claims: () => ({ sub: id }) } : undefined;
     }
   });
+  const extendGrant = db.prepare(`UPDATE oauth SET expires = ?, payload = json_set(payload, '$.exp', ?)
+    WHERE kind = 'Grant' AND id = ? AND expires > ? AND expires < ?`);
+  provider.on('grant.success', ctx => {
+    if (ctx.oidc.params.grant_type !== 'refresh_token') return;
+    const { Grant, RefreshToken } = ctx.oidc.entities;
+    const expires = RefreshToken.exp * 1000;
+    // A successful rotation renews the live grant without recreating a revoked grant.
+    extendGrant.run(expires, RefreshToken.exp, keysDigest(Grant.jti), Date.now(), expires);
+  });
   provider.proxy = secure;
   const handleProvider = provider.callback();
   const metadata = origin + '/.well-known/oauth-protected-resource/mcp';
@@ -128,7 +133,7 @@ export async function openMcpOAuth({ origin, directory, accounts, clientId, clie
           '<label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button>' :
           '<p>Allow this MCP client to read and change records your account can access?</p>' +
           (details.params.scope?.split(' ').includes('offline_access')
-            ? '<p>This connection can renew access for up to one year while you are signed out.</p>' : '') +
+            ? '<p>This connection can renew access while you are signed out. It expires after one year without a refresh.</p>' : '') +
           '<button>Allow</button> ' +
           '<button name="deny" value="1">Deny</button>';
         response.writeHead(200, htmlHeaders);

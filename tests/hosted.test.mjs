@@ -5,6 +5,7 @@ import { createServer } from 'node:net';
 import { createServer as createHttpServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { chromium } from 'playwright';
@@ -533,7 +534,7 @@ test('Google sign-in supports discovery, dynamic registration and one OAuth cred
     throw new Error('Agent sign-in failed: ' + JSON.stringify(agentSteps) + ' ' +
       (await agentPage.locator('body').innerText()).slice(0, 300), { cause: error });
   });
-  await agentPage.getByText(/renew access for up to one year/).waitFor();
+  await agentPage.getByText(/expires after one year without a refresh/).waitFor();
   await agentPage.getByRole('button', { name: 'Allow', exact: true }).click();
   await agentPage.waitForURL(url => url.origin + url.pathname === callback);
   const code = new URL(agentPage.url()).searchParams.get('code');
@@ -548,7 +549,18 @@ test('Google sign-in supports discovery, dynamic registration and one OAuth cred
   };
   const initial = await exchange({ grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: callback });
   assert.ok(initial.refresh_token);
+  const oauthState = new DatabaseSync(join(server.root, 'oauth-google.sqlite'));
+  t.after(() => oauthState.close());
+  const soon = Math.floor(Date.now() / 1000) + 86400;
+  oauthState.prepare(`UPDATE oauth SET expires = ?, payload = json_set(payload, '$.exp', ?)
+    WHERE kind IN ('Grant', 'RefreshToken')`).run(soon * 1000, soon);
   const refreshed = await exchange({ grant_type: 'refresh_token', refresh_token: initial.refresh_token });
+  assert.equal(refreshed.expires_in, 3600);
+  const grant = oauthState.prepare("SELECT expires, payload FROM oauth WHERE kind = 'Grant'").get();
+  const active = oauthState.prepare("SELECT expires, payload FROM oauth WHERE kind = 'RefreshToken' ORDER BY expires DESC").get();
+  assert.ok(grant.expires >= (soon + 363 * 86400) * 1000);
+  assert.equal(grant.expires, JSON.parse(active.payload).exp * 1000);
+  assert.equal(grant.expires, JSON.parse(grant.payload).exp * 1000);
   assert.notEqual(refreshed.access_token, initial.access_token);
   assert.ok(refreshed.refresh_token);
   assert.notEqual(refreshed.refresh_token, initial.refresh_token);
